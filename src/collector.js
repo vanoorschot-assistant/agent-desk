@@ -48,7 +48,7 @@ export function createCollector({ config, gh, usage, fetchImpl = globalThis.fetc
       log.warn(`agent-desk: repos: ${e.message}`)
     }
     try {
-      state.health = (await readHealth(config, { fetchImpl, now })) ?? state.health
+      state.health = (await readHealth(config, { fetchImpl, now, log })) ?? state.health
     } catch (e) {
       log.warn(`agent-desk: healthchecks: ${e.message}`)
     }
