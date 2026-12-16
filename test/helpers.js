@@ -1,0 +1,79 @@
+import { generateKeyPairSync, sign } from 'node:crypto'
+
+export const NOW = Date.parse('2026-12-16T12:00:00Z')
+export const ago = (min) => new Date(NOW - min * 60_000).toISOString()
+
+export function testConfig(over = {}) {
+  return {
+    port: 0,
+    dataDir: '/tmp/agent-desk-test',
+    pollSeconds: 120,
+    repos: ['SebastiaanvanOorschot/HobbyHub', 'vanoorschot-dev/link-pilot'],
+    githubTokens: {},
+    ownerLogin: 'SebastiaanvanOorschot',
+    assistantLogin: 'vanoorschot-assistant',
+    paEmails: ['noreply@anthropic.com'],
+    waitingLabel: 'needs-sebastiaan',
+    healthchecksKey: '',
+    healthchecksUrl: 'https://hc.test',
+    access: { teamDomain: 'team.cloudflareaccess.com', aud: 'aud-1', ownerEmail: 'seb@example.com', serviceClientId: 'client-1.access' },
+    ...over
+  }
+}
+
+// A key pair and a signer that make Cloudflare-style Access tokens.
+export function accessKeys(kid = 'k1') {
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid, alg: 'RS256', use: 'sig' }
+  const makeToken = (claims, { alg = 'RS256', keyId = kid, key = privateKey } = {}) => {
+    const enc = (o) => Buffer.from(JSON.stringify(o)).toString('base64url')
+    const head = enc({ alg, kid: keyId, typ: 'JWT' })
+    const body = enc(claims)
+    const sig = sign('RSA-SHA256', Buffer.from(`${head}.${body}`), key).toString('base64url')
+    return `${head}.${body}.${sig}`
+  }
+  return { jwk, makeToken, privateKey }
+}
+
+export const certsFetch = (jwks) => async () => ({ ok: true, json: async () => ({ keys: jwks }) })
+
+export function goodClaims(over = {}) {
+  return { aud: ['aud-1'], iss: 'https://team.cloudflareaccess.com', exp: NOW / 1000 + 3600, nbf: NOW / 1000 - 10, email: 'seb@example.com', ...over }
+}
+
+// What readRepo returns, for feed tests.
+export function repoResult({ fullName, private: isPrivate, ...over }) {
+  const [owner, name] = fullName.split('/')
+  return {
+    repo: { fullName, owner, name, private: isPrivate },
+    activity: [],
+    openTasks: [],
+    mergedPrs7d: 0,
+    closedIssues7d: 0,
+    latestMerged: null,
+    paLastAt: null,
+    paShas: new Set(),
+    builder: isPrivate ? { running: false, lastRunAt: ago(120) } : null,
+    ...over
+  }
+}
+
+export function usageReport(over = {}) {
+  return {
+    version: 1,
+    sentAt: ago(1),
+    receivedAt: ago(1),
+    days: [
+      { date: '2026-12-15', tokens: 1000, sessions: 2 },
+      { date: '2026-12-16', tokens: 3000, sessions: 1 }
+    ],
+    repos: [
+      { repo: 'link-pilot', tokens: 3000 },
+      { repo: 'HobbyHub', tokens: 1000 }
+    ],
+    sessions24h: 3,
+    assistant: { active: true, lastActivityAt: ago(1) },
+    reviewer: { active: false, lastActivityAt: ago(30) },
+    ...over
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "agent-desk",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Feed for the agent desk on sebaslive.xyz: what the agents on the home server are doing",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-include='src/**' --test-reporter=spec --test-reporter=lcov --test-reporter-destination=stdout --test-reporter-destination=lcov.info"
+  }
+}
