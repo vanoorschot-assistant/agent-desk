@@ -4,7 +4,12 @@
 
 const MONTH_SECONDS = 30 * 24 * 60 * 60
 
-export async function readHealth(config, { fetchImpl = globalThis.fetch, now = Date.now() } = {}) {
+// Why each check's uptime was last unknown, so a lasting problem is logged
+// once and not on every run. Logs hold the check name and the reason only,
+// never the key or the check's id.
+const lastUptimeProblem = new Map()
+
+export async function readHealth(config, { fetchImpl = globalThis.fetch, now = Date.now(), log = console, problems = lastUptimeProblem } = {}) {
   if (!config.healthchecksKey) return null
   const headers = { 'X-Api-Key': config.healthchecksKey }
   const res = await fetchImpl(`${config.healthchecksUrl}/api/v3/checks/`, { headers })
@@ -16,14 +21,25 @@ export async function readHealth(config, { fetchImpl = globalThis.fetch, now = D
     // Read-only keys give unique_key instead of uuid; flips accepts either.
     const id = c.uuid || c.unique_key
     let uptime = null
-    if (id) {
+    let problem = null
+    if (!id) {
+      problem = 'no uuid or unique_key in the checks list'
+    } else {
       try {
         const f = await fetchImpl(`${config.healthchecksUrl}/api/v3/checks/${id}/flips/?seconds=${MONTH_SECONDS}`, { headers })
-        if (f.ok) uptime = uptimeFromFlips(await f.json(), c.status, now)
-      } catch {
-        uptime = null
+        if (!f.ok) problem = `flips answered ${f.status}`
+        else {
+          const flips = await f.json()
+          if (!Array.isArray(flips)) problem = 'flips answer is not a list'
+          else uptime = uptimeFromFlips(flips, c.status, now)
+        }
+      } catch (e) {
+        problem = `flips failed: ${e.message}`
       }
     }
+    if (problem && problems.get(c.name) !== problem) log.warn(`agent-desk: uptime unknown for "${c.name}": ${problem}`)
+    if (problem) problems.set(c.name, problem)
+    else problems.delete(c.name)
     out.push({ name: c.name, status: c.status, lastPing: c.last_ping ?? null, uptime })
   }
   return out
