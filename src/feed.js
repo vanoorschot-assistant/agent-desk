@@ -18,15 +18,25 @@ export function since(iso, now) {
 
 const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 
+// Public names for Healthchecks checks; first match wins.
 const HEALTH_NAMES = [
   [/web/i, 'web'],
   [/agent/i, 'agents'],
   [/builder/i, 'builder'],
-  [/pve|host|heartbeat|alert/i, 'host']
+  [/alert/i, 'alerts'],
+  [/pve|host|heartbeat/i, 'host']
 ]
 
-function publicCheckName(name) {
-  return HEALTH_NAMES.find(([re]) => re.test(name))?.[1] ?? 'server'
+// Two checks can still end up with the same public name; number them then,
+// so the page never shows the same tile name twice.
+function publicCheckNames(names) {
+  const base = names.map((n) => HEALTH_NAMES.find(([re]) => re.test(n))?.[1] ?? 'server')
+  const seen = new Map()
+  return base.map((b) => {
+    const count = (seen.get(b) ?? 0) + 1
+    seen.set(b, count)
+    return count === 1 ? b : `${b} ${count}`
+  })
 }
 
 export function buildFeed(viewer, { snapshot, usage, health, now = Date.now() }) {
@@ -133,8 +143,9 @@ export function buildFeed(viewer, { snapshot, usage, health, now = Date.now() })
   // --- server ---------------------------------------------------------------------
   const checks = health ?? []
   const uptimes = checks.map((c) => c.uptime).filter((u) => typeof u === 'number')
-  const healthTiles = checks.map((c) => ({
-    name: owner ? c.name : publicCheckName(c.name),
+  const publicNames = publicCheckNames(checks.map((c) => c.name))
+  const healthTiles = checks.map((c, i) => ({
+    name: owner ? c.name : publicNames[i],
     ok: isOk(c.status),
     text: owner ? `${c.status} · last ping ${since(c.lastPing, now) || 'never'}${c.lastPing ? ' ago' : ''}` : isOk(c.status) ? 'running' : 'needs attention'
   }))
