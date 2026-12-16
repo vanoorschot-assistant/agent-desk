@@ -1,0 +1,7 @@
+.git
+.github
+test
+docs
+lcov.info
+data
+*.md

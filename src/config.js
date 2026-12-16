@@ -1,0 +1,50 @@
+// All settings come from environment variables (on VM 102: the root-only file
+// /etc/webserver/agent-desk.env, template in webserver/secrets.example/).
+// Nothing secret has a default.
+
+function list(value) {
+  return (value ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+export function loadConfig(env = process.env) {
+  const repos = list(env.REPOS)
+  return {
+    port: Number(env.PORT ?? 8080),
+    dataDir: env.DATA_DIR ?? '/data',
+    pollSeconds: Number(env.POLL_SECONDS ?? 120),
+
+    // Repos to watch, as owner/name. Whether a repo is private comes from
+    // GitHub itself, so a repo made public later shows up by name on its own.
+    repos,
+    // One read-only token per owner (fine-grained tokens belong to one owner).
+    // GITHUB_TOKENS=SebastiaanvanOorschot:github_pat_…,vanoorschot-dev:github_pat_…
+    githubTokens: Object.fromEntries(
+      list(env.GITHUB_TOKENS).map((pair) => {
+        const i = pair.indexOf(':')
+        return [pair.slice(0, i).toLowerCase(), pair.slice(i + 1)]
+      })
+    ),
+
+    // Who is who on GitHub.
+    ownerLogin: env.OWNER_LOGIN ?? 'SebastiaanvanOorschot',
+    assistantLogin: env.ASSISTANT_LOGIN ?? 'vanoorschot-assistant',
+    // Commits made by the PA (the Claude app) carry this author email.
+    paEmails: list(env.PA_EMAILS ?? 'noreply@anthropic.com'),
+    waitingLabel: env.WAITING_LABEL ?? 'needs-sebastiaan',
+
+    // Healthchecks.io: a read-only API key is enough.
+    healthchecksKey: env.HEALTHCHECKS_API_KEY ?? '',
+    healthchecksUrl: env.HEALTHCHECKS_URL ?? 'https://healthchecks.io',
+
+    // Cloudflare Access in front of ops.sebaslive.xyz.
+    access: {
+      teamDomain: env.ACCESS_TEAM_DOMAIN ?? '', // e.g. sebaslive.cloudflareaccess.com
+      aud: env.ACCESS_AUD ?? '', // the Access application's AUD tag
+      ownerEmail: (env.ACCESS_OWNER_EMAIL ?? '').toLowerCase(),
+      serviceClientId: env.ACCESS_SERVICE_CLIENT_ID ?? '' // the exporter's service token
+    }
+  }
+}

@@ -1,0 +1,63 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { isOk, readHealth, uptimeFromFlips } from '../src/healthchecks.js'
+import { NOW, testConfig } from './helpers.js'
+
+const DAY = 24 * 3600 * 1000
+const at = (msAgo) => new Date(NOW - msAgo).toISOString()
+
+test('uptime without flips follows the current state', () => {
+  assert.equal(uptimeFromFlips([], 'up', NOW), 100)
+  assert.equal(uptimeFromFlips([], 'down', NOW), 0)
+})
+
+test('uptime counts the time between going down and coming back', () => {
+  // down for 3 days in the window
+  const flips = [
+    { timestamp: at(10 * DAY), up: 0 },
+    { timestamp: at(7 * DAY), up: 1 }
+  ]
+  assert.equal(uptimeFromFlips(flips, 'up', NOW), 90)
+})
+
+test('uptime counts a check that is still down', () => {
+  assert.equal(uptimeFromFlips([{ timestamp: at(3 * DAY), up: 0 }], 'down', NOW), 90)
+})
+
+test('a flip up at the start means it was down before', () => {
+  assert.equal(uptimeFromFlips([{ timestamp: at(27 * DAY), up: 1 }], 'up', NOW), 90)
+})
+
+test('which statuses count as fine', () => {
+  assert.equal(isOk('up'), true)
+  assert.equal(isOk('grace'), true)
+  assert.equal(isOk('down'), false)
+})
+
+test('reads checks and their uptime with the API key', async () => {
+  const seen = []
+  const fetchImpl = async (url, opts) => {
+    seen.push([url, opts.headers['X-Api-Key']])
+    if (url.endsWith('/checks/')) return { ok: true, json: async () => ({ checks: [{ name: 'web vm', status: 'up', last_ping: at(60000), unique_key: 'abc' }, { name: 'old', status: 'up' }] }) }
+    return { ok: true, json: async () => [] }
+  }
+  const out = await readHealth(testConfig({ healthchecksKey: 'k' }), { fetchImpl, now: NOW })
+  assert.deepEqual(out[0], { name: 'web vm', status: 'up', lastPing: at(60000), uptime: 100 })
+  assert.equal(out[1].uptime, null)
+  assert.ok(seen.every(([, key]) => key === 'k'))
+  assert.match(seen[1][0], /checks\/abc\/flips\/\?seconds=2592000/)
+})
+
+test('a failing flips call leaves uptime unknown, a failing list throws', async () => {
+  const fetchImpl = async (url) => {
+    if (url.endsWith('/checks/')) return { ok: true, json: async () => ({ checks: [{ name: 'x', status: 'up', uuid: 'u' }] }) }
+    throw new Error('network')
+  }
+  const out = await readHealth(testConfig({ healthchecksKey: 'k' }), { fetchImpl, now: NOW })
+  assert.equal(out[0].uptime, null)
+  await assert.rejects(readHealth(testConfig({ healthchecksKey: 'k' }), { fetchImpl: async () => ({ ok: false, status: 401 }) }), /401/)
+})
+
+test('no key, no health', async () => {
+  assert.equal(await readHealth(testConfig()), null)
+})

@@ -1,0 +1,56 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createCollector } from '../src/collector.js'
+import { NOW, ago, testConfig } from './helpers.js'
+
+const silent = { warn() {}, error() {}, log() {} }
+const usage = { get: () => null }
+
+// A tiny fake GitHub for two repos; `fail` makes one repo's calls fail.
+function fakeGh(state) {
+  return {
+    get: async (path) => {
+      if (state.fail && path.includes(state.fail)) throw new Error('boom')
+      const isPriv = path.includes('vanoorschot-dev')
+      if (/^\/repos\/[^/]+\/[^/]+$/.test(path)) return { private: isPriv }
+      if (path.includes('/events')) return []
+      if (path.includes('/pulls?')) return isPriv ? [{ number: 8, state: 'closed', merged_at: ago(30), created_at: ago(90), title: 'Merged thing', html_url: 'u', user: { login: 'vanoorschot-assistant' }, head: { sha: 's' } }] : []
+      if (path.includes('/reviews')) return []
+      if (path.includes('/comments')) return []
+      if (path.includes('/issues?')) return []
+      if (path.includes('/commits')) return []
+      if (path.includes('/actions/runs')) return { workflow_runs: [] }
+      throw new Error(`unexpected ${path}`)
+    }
+  }
+}
+
+test('collects, builds both feeds and the story of the last merge', async () => {
+  const gh = fakeGh({})
+  const c = createCollector({ config: testConfig(), gh, usage, fetchImpl: async () => ({ ok: false }), log: silent })
+  await c.run(NOW)
+  assert.equal(c.state.feeds.owner.stats.prsMerged7d, 1)
+  assert.equal(c.state.feeds.owner.thread.title, 'link-pilot#8 · Merged thing')
+  assert.equal(c.state.feeds.public.thread.title, 'task in a private repo · content hidden')
+  assert.equal(c.state.lastError, null)
+})
+
+test('a repo that fails keeps its last good data', async () => {
+  const s = {}
+  const c = createCollector({ config: testConfig(), gh: fakeGh(s), usage, log: silent })
+  await c.run(NOW)
+  s.fail = 'link-pilot'
+  await c.run(NOW)
+  assert.equal(c.state.feeds.owner.stats.prsMerged7d, 1)
+})
+
+test('keeps the previous public feed when the new one would leak', async () => {
+  const c = createCollector({ config: testConfig(), gh: fakeGh({}), usage, log: silent })
+  await c.run(NOW)
+  const safe = c.state.feeds.public
+  // Pretend a private repo name ended up in a public line.
+  c.state.snapshot.repos[1].activity.push({ at: ago(1), role: 'assistant', who: 'assistant', text: 'x', publicText: 'pushed to link-pilot', private: true })
+  c.rebuild(NOW)
+  assert.equal(c.state.feeds.public, safe)
+  assert.match(c.state.lastError, /private repo/)
+})
