@@ -88,6 +88,12 @@ test('public feed hides private names, task text and server details', () => {
   assert.doesNotMatch(JSON.stringify(f), /secret title|Firewall|link-pilot/i)
 })
 
+test('public check names are unique', () => {
+  const health = ['pve heartbeat', 'web vm', 'agent vm', 'pve alerts', 'builder vm', 'something else', 'another'].map((name) => ({ name, status: 'up', lastPing: ago(1), uptime: 100 }))
+  const f = buildFeed('public', input({ health }))
+  assert.deepEqual(f.health.map((h) => h.name), ['host', 'web', 'agents', 'alerts', 'builder', 'server', 'server 2'])
+})
+
 test('the leak check stops a public feed that names a private repo', () => {
   const inp = input()
   const f = buildFeed('owner', inp)
