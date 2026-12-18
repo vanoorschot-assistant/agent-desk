@@ -1,28 +1,73 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
+import { createHmac, randomBytes } from 'node:crypto'
+import { createServer, get } from 'node:http'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHandler } from '../src/server.js'
 import { createCollector } from '../src/collector.js'
 import { createUsageStore } from '../src/usage.js'
+import { createEventStore } from '../src/events.js'
+import { createFeedStream } from '../src/stream.js'
 import { loadConfig } from '../src/config.js'
-import { testConfig } from './helpers.js'
+import { repoResult, testConfig } from './helpers.js'
 
 const silent = { warn() {}, error() {}, log() {} }
+// Made fresh for each run, so no secret-looking value lives in the repo.
+const webhookKey = randomBytes(16).toString('hex')
 
-async function setup({ claims = null, feeds = true } = {}) {
-  const config = testConfig()
+async function setup({ claims = null, feeds = true, config = testConfig({ githubWebhookSecret: webhookKey }) } = {}) {
   const usage = createUsageStore(await mkdtemp(join(tmpdir(), 'srv-')))
-  const collector = createCollector({ config, gh: { get: async () => { throw new Error('offline') } }, usage, fetchImpl: async () => ({ ok: false }), log: silent })
+  const events = createEventStore()
+  const stream = createFeedStream()
+  const collector = createCollector({ config, gh: { get: async () => { throw new Error('offline') } }, usage, events, onFeeds: stream.broadcast, fetchImpl: async () => ({ ok: false }), log: silent })
   if (feeds) collector.rebuild()
   const verifyAccessJwt = async (jwt) => (jwt === 'good' ? claims : null)
-  const server = createServer(createHandler({ config, collector, usage, verifyAccessJwt }))
+  const server = createServer(createHandler({ config, collector, usage, events, stream, verifyAccessJwt }))
   await new Promise((r) => server.listen(0, r))
   const base = `http://127.0.0.1:${server.address().port}/api/agent-desk/`
-  return { server, base, usage, collector }
+  const close = () => {
+    stream.closeAll()
+    server.close()
+  }
+  return { server, close, base, usage, collector }
 }
+
+// Opens the event stream; `next()` resolves with the data of the next
+// `event: feed` message.
+function openStream(url, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = get(url, { headers }, (res) => {
+      const messages = []
+      const waiting = []
+      let buffer = ''
+      res.setEncoding('utf8')
+      res.on('data', (chunk) => {
+        buffer += chunk
+        let end
+        while ((end = buffer.indexOf('\n\n')) !== -1) {
+          const block = buffer.slice(0, end)
+          buffer = buffer.slice(end + 2)
+          const data = block.split('\n').find((l) => l.startsWith('data: '))
+          if (!block.startsWith('event: feed') || !data) continue
+          const raw = data.slice('data: '.length)
+          if (waiting.length) waiting.shift()(raw)
+          else messages.push(raw)
+        }
+      })
+      const next = () => (messages.length ? Promise.resolve(messages.shift()) : new Promise((r) => waiting.push(r)))
+      resolve({ res, next, close: () => req.destroy() })
+    })
+    req.on('error', reject)
+  })
+}
+
+const postEvent = (base, event, jwt) =>
+  fetch(`${base}ingest/events`, { method: 'POST', body: JSON.stringify(event), headers: jwt ? { 'Cf-Access-Jwt-Assertion': jwt } : {} })
+
+const signature = (body, key = webhookKey) => `sha256=${createHmac('sha256', key).update(body).digest('hex')}`
+const postWebhook = (base, body, headers) => fetch(`${base}github`, { method: 'POST', body, headers: { 'Content-Type': 'application/json', ...headers } })
 
 test('public feed for anyone, full feed only with a valid owner token', async (t) => {
   const { server, base } = await setup({ claims: { email: 'seb@example.com' } })
@@ -90,9 +135,9 @@ test('the owner cannot post usage, and other paths are 404', async (t) => {
 test('a broken verifier gives a 500, not a crash', async (t) => {
   const config = testConfig()
   const usage = createUsageStore(await mkdtemp(join(tmpdir(), 'srv-')))
-  const collector = createCollector({ config, gh: { get: async () => ({}) }, usage, log: silent })
+  const collector = createCollector({ config, gh: { get: async () => ({}) }, usage, events: createEventStore(), log: silent })
   collector.rebuild()
-  const handler = createHandler({ config, collector, usage, verifyAccessJwt: async () => { throw new Error('certs down') } })
+  const handler = createHandler({ config, collector, usage, events: createEventStore(), stream: createFeedStream(), verifyAccessJwt: async () => { throw new Error('certs down') } })
   const server = createServer(handler)
   await new Promise((r) => server.listen(0, r))
   t.after(() => server.close())
@@ -115,6 +160,118 @@ test('config reads lists and tokens from the environment', () => {
   assert.equal(c.githubTokens['vanoorschot-dev'], 'github_pat_2')
   assert.equal(c.access.ownerEmail, 'seb@example.com')
   assert.equal(c.pollSeconds, 60)
+  assert.equal(c.githubWebhookSecret, '')
+  assert.equal(loadConfig({}).pollSeconds, 600)
+  assert.equal(loadConfig({ GITHUB_WEBHOOK_SECRET: webhookKey }).githubWebhookSecret, webhookKey)
   assert.equal(c.port, 8080)
   assert.deepEqual(c.paEmails, ['noreply@anthropic.com'])
+})
+
+test('the stream sends the feed at once, public or owner decided on the server', async (t) => {
+  const { close, base } = await setup({ claims: { email: 'seb@example.com', exp: Date.now() / 1000 + 3600 } })
+  t.after(close)
+  const anon = await openStream(`${base}stream`)
+  assert.equal(anon.res.statusCode, 200)
+  assert.equal(anon.res.headers['content-type'], 'text/event-stream')
+  assert.equal(anon.res.headers['cache-control'], 'no-cache')
+  assert.equal(JSON.parse(await anon.next()).viewer, 'public')
+
+  const forged = await openStream(`${base}stream`, { 'Cf-Access-Jwt-Assertion': 'forged' })
+  assert.equal(JSON.parse(await forged.next()).viewer, 'public')
+
+  const owner = await openStream(`${base}stream`, { 'Cf-Access-Jwt-Assertion': 'good' })
+  assert.equal(JSON.parse(await owner.next()).viewer, 'owner')
+})
+
+test('someone else signed in through Access gets the public stream', async (t) => {
+  const { close, base } = await setup({ claims: { email: 'friend@example.com', exp: Date.now() / 1000 + 3600 } })
+  t.after(close)
+  const res = await openStream(`${base}stream`, { 'Cf-Access-Jwt-Assertion': 'good' })
+  assert.equal(JSON.parse(await res.next()).viewer, 'public')
+})
+
+test('the stream waits for the first collection instead of failing', async (t) => {
+  const { close, base, collector } = await setup({ feeds: false })
+  t.after(close)
+  const anon = await openStream(`${base}stream`)
+  assert.equal(anon.res.statusCode, 200)
+  collector.rebuild()
+  assert.equal(JSON.parse(await anon.next()).viewer, 'public')
+})
+
+test('an agent event is pushed, and the public stream never names a private repo', async (t) => {
+  const { close, base, collector } = await setup({ claims: { common_name: 'client-1.access' } })
+  t.after(close)
+  collector.state.snapshot = { repos: [repoResult({ fullName: 'vanoorschot-dev/link-pilot', private: true })], thread: null }
+  collector.rebuild()
+  const pub = await openStream(`${base}stream`)
+  await pub.next()
+
+  const event = { kind: 'subagent_start', session: 'abc', agentType: 'worker', repo: 'vanoorschot-dev/link-pilot', at: new Date().toISOString(), data: { prompt: 'never kept' } }
+  assert.equal((await postEvent(base, event, 'good')).status, 202)
+  const raw = await pub.next()
+  const feed = JSON.parse(raw)
+  assert.equal(feed.map.agents.find((a) => a.id === 'worker').state, 'working')
+  assert.equal(feed.recent[0].text, 'started working in a private repo')
+  assert.doesNotMatch(raw, /link-pilot|never kept/)
+  assert.match(JSON.stringify(collector.state.feeds.owner.recent), /link-pilot/)
+})
+
+test('agent events only with the service token, and only good ones', async (t) => {
+  const { close, base } = await setup({ claims: { common_name: 'client-1.access' } })
+  t.after(close)
+  const event = { kind: 'session_start', session: 'abc', agentType: null, repo: null, at: new Date().toISOString(), data: {} }
+  assert.equal((await postEvent(base, event)).status, 403)
+  assert.equal((await postEvent(base, event, 'forged')).status, 403)
+  assert.equal((await postEvent(base, { ...event, kind: 'prompt' }, 'good')).status, 400)
+  assert.equal((await postEvent(base, event, 'good')).status, 202)
+})
+
+test('the owner cannot post agent events', async (t) => {
+  const { close, base } = await setup({ claims: { email: 'seb@example.com' } })
+  t.after(close)
+  const event = { kind: 'session_start', session: 'abc', at: new Date().toISOString() }
+  assert.equal((await postEvent(base, event, 'good')).status, 403)
+})
+
+const issueDelivery = JSON.stringify({ action: 'opened', repository: { full_name: 'SebastiaanvanOorschot/HobbyHub' } })
+
+async function setupWebhook(t, options) {
+  const ctx = await setup(options)
+  t.after(ctx.close)
+  ctx.refreshed = []
+  ctx.collector.refreshRepo = async (name) => ctx.refreshed.push(name)
+  return ctx
+}
+
+test('the webhook refuses unsigned and wrongly signed deliveries', async (t) => {
+  const { base, refreshed } = await setupWebhook(t)
+  const event = { 'X-GitHub-Event': 'issues' }
+  const otherKey = randomBytes(16).toString('hex')
+  assert.equal((await postWebhook(base, issueDelivery, event)).status, 401)
+  assert.equal((await postWebhook(base, issueDelivery, { ...event, 'X-Hub-Signature-256': signature(issueDelivery, otherKey) })).status, 401)
+  assert.equal((await postWebhook(base, issueDelivery, { ...event, 'X-Hub-Signature-256': signature(`${issueDelivery} `) })).status, 401)
+  assert.equal((await postWebhook(base, issueDelivery, { ...event, 'X-Hub-Signature-256': 'sha256=abc' })).status, 401)
+  assert.equal((await postWebhook(base, issueDelivery, { ...event, 'X-Hub-Signature-256': signature(issueDelivery).slice('sha256='.length) })).status, 401)
+  assert.deepEqual(refreshed, [])
+})
+
+test('a signed delivery refreshes only that repo', async (t) => {
+  const { base, refreshed } = await setupWebhook(t)
+  const res = await postWebhook(base, issueDelivery, { 'X-GitHub-Event': 'pull_request', 'X-Hub-Signature-256': signature(issueDelivery) })
+  assert.equal(res.status, 202)
+  assert.deepEqual(refreshed, ['SebastiaanvanOorschot/HobbyHub'])
+
+  // GitHub's ping when the webhook is made, and events we don't use: accepted, nothing read.
+  for (const name of ['ping', 'star']) {
+    assert.equal((await postWebhook(base, issueDelivery, { 'X-GitHub-Event': name, 'X-Hub-Signature-256': signature(issueDelivery) })).status, 202)
+  }
+  assert.deepEqual(refreshed, ['SebastiaanvanOorschot/HobbyHub'])
+})
+
+test('without a webhook secret in the settings every delivery is refused', async (t) => {
+  const { base, refreshed } = await setupWebhook(t, { config: testConfig() })
+  const res = await postWebhook(base, issueDelivery, { 'X-GitHub-Event': 'issues', 'X-Hub-Signature-256': signature(issueDelivery, '') })
+  assert.equal(res.status, 503)
+  assert.deepEqual(refreshed, [])
 })

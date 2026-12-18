@@ -1,7 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { assertNoPrivateNames, buildFeed, since } from '../src/feed.js'
-import { NOW, ago, repoResult, usageReport } from './helpers.js'
+import { createEventStore } from '../src/events.js'
+import { NOW, agentEvent, ago, repoResult, usageReport } from './helpers.js'
+
+// The event state after these events, as the collector hands it to the feed.
+function agentsAfter(list, now = NOW) {
+  const store = createEventStore()
+  for (const e of list) store.apply(agentEvent(e))
+  return store.view(now)
+}
 
 function input(over = {}) {
   const privRepo = repoResult({
@@ -36,6 +44,7 @@ function input(over = {}) {
       }
     },
     usage: usageReport(),
+    agents: agentsAfter([{ at: ago(3), repo: 'vanoorschot-dev/link-pilot' }]),
     health: [
       { name: 'web vm', status: 'up', lastPing: ago(3), uptime: 99.5 },
       { name: 'pve heartbeat', status: 'down', lastPing: ago(90), uptime: 97 }
@@ -107,12 +116,73 @@ test('a quiet desk without any data still makes a valid feed', () => {
   assert.equal(f.thread.messages.length, 0)
   assert.equal(f.latest.text, 'no activity yet')
   assert.deepEqual(f.usage.days, [])
+  assert.deepEqual(f.recent, [])
+  assert.equal(f.map.agents.find((a) => a.id === 'worker').state, 'idle')
 })
 
-test('stale usage numbers do not count as working', () => {
-  const f = buildFeed('owner', input({ usage: usageReport({ sentAt: ago(30) }) }))
+test('roles come from the agent events, not from the usage report', () => {
+  const agent = (f, id) => f.map.agents.find((a) => a.id === id)
+  // The exporter says active, but no event says so: idle, for as long as the exporter saw.
+  const quiet = buildFeed('owner', input({ agents: undefined, usage: usageReport({ assistant: { active: true, lastActivityAt: ago(30) } }) }))
+  assert.equal(quiet.status.state, 'idle')
+  assert.equal(agent(quiet, 'assistant').status, 'idle 30 min')
+
+  const busy = buildFeed('owner', input({
+    agents: agentsAfter([
+      { at: ago(10) },
+      { kind: 'subagent_start', agentType: 'worker', at: ago(8) },
+      { kind: 'subagent_stop', agentType: 'worker', at: ago(4) },
+      { kind: 'subagent_start', agentType: 'reviewer', at: ago(3) }
+    ])
+  }))
+  assert.equal(agent(busy, 'assistant').state, 'working')
+  assert.equal(agent(busy, 'assistant').since, ago(10))
+  assert.equal(agent(busy, 'reviewer').status, 'reviewing')
+  assert.equal(agent(busy, 'worker').state, 'idle')
+  assert.equal(agent(busy, 'worker').status, 'idle 4 min')
+  assert.equal(agent(busy, 'worker').since, ago(4))
+  assert.equal(busy.map.pillar.working, 2)
+  assert.deepEqual(busy.map.links, [{ from: 'reviewer', to: 'assistant', kind: 'review' }])
+})
+
+test('a role working with no event for 20 minutes shows as stale', () => {
+  const f = buildFeed('owner', input({ agents: agentsAfter([{ kind: 'subagent_start', agentType: 'worker', at: ago(21) }]) }))
+  const worker = f.map.agents.find((a) => a.id === 'worker')
+  assert.equal(worker.state, 'stale')
+  assert.equal(worker.status, 'stale?')
+  assert.equal(worker.since, ago(1))
   assert.equal(f.status.state, 'idle')
-  assert.match(f.map.agents.find((a) => a.id === 'assistant').status, /^idle/)
+})
+
+test('recent agent events hide private repos in the public feed', () => {
+  const inp = input({
+    agents: agentsAfter([
+      { at: ago(5), repo: 'vanoorschot-dev/link-pilot' },
+      { kind: 'subagent_start', agentType: 'worker', at: ago(4), repo: 'SebastiaanvanOorschot/HobbyHub' },
+      { kind: 'subagent_start', agentType: 'reviewer', at: ago(3), repo: 'link-pilot' },
+      { kind: 'doorbell_rang', session: null, at: ago(2) }
+    ])
+  })
+  const pub = buildFeed('public', inp)
+  assert.deepEqual(pub.recent, [
+    { at: ago(2), who: 'doorbell', text: 'rang: work on GitHub' },
+    { at: ago(3), who: 'reviewer', text: 'started reviewing in a private repo' },
+    { at: ago(4), who: 'worker', text: 'started working in HobbyHub' },
+    { at: ago(5), who: 'assistant', text: 'started a session in a private repo' }
+  ])
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
+  assert.doesNotMatch(JSON.stringify(pub.recent), /link-pilot/)
+
+  const own = buildFeed('owner', inp)
+  assert.equal(own.recent[1].text, 'started reviewing in link-pilot')
+  assert.equal(own.recent[3].text, 'started a session in link-pilot')
+})
+
+test('plan limits, until a window resets', () => {
+  const limits = { fiveHour: { usedPct: 23.5, resetsAt: ago(-60) }, sevenDay: { usedPct: 61, resetsAt: ago(1) } }
+  const f = buildFeed('public', input({ agents: agentsAfter([{ kind: 'limits', session: null, at: ago(2), data: limits }]) }))
+  assert.deepEqual(f.usage.limits, { fiveHour: limits.fiveHour, sevenDay: null, asOf: ago(2) })
+  assert.deepEqual(buildFeed('public', input({ agents: undefined })).usage.limits, { fiveHour: null, sevenDay: null, asOf: null })
 })
 
 test('a usage repo we do not know counts as private', () => {

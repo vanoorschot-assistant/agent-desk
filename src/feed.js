@@ -5,8 +5,6 @@
 
 import { isOk } from './healthchecks.js'
 
-const ACTIVE_MS = 5 * 60 * 1000
-
 export function since(iso, now) {
   if (!iso) return ''
   const m = Math.max(0, Math.round((now - Date.parse(iso)) / 60000))
@@ -39,15 +37,41 @@ function publicCheckNames(names) {
   })
 }
 
-export function buildFeed(viewer, { snapshot, usage, health, now = Date.now() }) {
+// One agent event as a line for `recent`. `where` is the repo as the viewer
+// may see it, or null.
+function describeAgentEvent(e, where) {
+  const inRepo = where ? ` in ${where}` : ''
+  const lines = {
+    session_start: ['assistant', `started a session${inRepo}`],
+    session_end: ['assistant', 'ended a session'],
+    stop: ['assistant', 'finished a turn'],
+    doorbell_rang: ['doorbell', 'rang: work on GitHub'],
+    doorbell_done: ['doorbell', 'session finished']
+  }
+  if (e.kind === 'subagent_start') return { who: e.agentType, text: `${e.agentType === 'reviewer' ? 'started reviewing' : 'started working'}${inRepo}` }
+  if (e.kind === 'subagent_stop') return { who: e.agentType, text: `finished${inRepo}` }
+  const [who, text] = lines[e.kind]
+  return { who, text }
+}
+
+const NO_AGENTS = { roles: {}, recent: [], limits: null }
+
+export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS, now = Date.now() }) {
   const owner = viewer === 'owner'
   const priv = (real, hidden, isPrivate = true) => (owner || !isPrivate ? real : hidden)
   const repos = snapshot?.repos ?? []
+  // A repo we don't know as public counts as private: the safe side.
+  const knownPublic = new Set(repos.filter((r) => !r.repo.private).flatMap((r) => [r.repo.name, r.repo.fullName]))
+  const repoLabel = (name) => (owner || knownPublic.has(name) ? name.split('/').pop() : null)
 
   // --- who is doing what -------------------------------------------------
-  const fresh = (iso) => Boolean(iso) && now - Date.parse(iso) < ACTIVE_MS
-  const assistantActive = Boolean(usage?.assistant?.active && fresh(usage.sentAt))
-  const reviewerActive = Boolean(usage?.reviewer?.active && fresh(usage.sentAt))
+  // Assistant, worker and reviewer come from the agent events (start → stop).
+  const role = (id) => agents.roles[id] ?? { state: 'idle', since: null }
+  const assistant = role('assistant')
+  const worker = role('worker')
+  const reviewer = role('reviewer')
+  const assistantActive = assistant.state === 'working'
+  const reviewerActive = reviewer.state === 'working'
   const builders = repos.map((r) => r.builder).filter(Boolean)
   const builderRunning = builders.some((b) => b.running)
   const builderLast = builders.map((b) => b.lastRunAt).filter(Boolean).sort().at(-1) ?? null
@@ -57,8 +81,16 @@ export function buildFeed(viewer, { snapshot, usage, health, now = Date.now() })
   const waitingTasks = allTasks.filter((t) => t.waiting)
   const assistantTask = allTasks.find((t) => t.by?.toLowerCase() === 'vanoorschot-assistant')
 
-  const working = [assistantActive, reviewerActive, builderRunning].filter(Boolean).length
+  const working = [assistantActive, reviewerActive, worker.state === 'working', builderRunning].filter(Boolean).length
   const idleFor = (iso) => (iso ? `idle ${since(iso, now)}` : 'idle')
+  // Before the first event after a restart, the exporter's last activity
+  // still says how long a role has been idle.
+  const eventStatus = (r, busy, lastActivityAt) => {
+    if (r.state === 'working') return busy
+    if (r.state === 'stale') return 'stale?'
+    return idleFor(r.since ?? lastActivityAt)
+  }
+  const waitingSince = waitingTasks.map((t) => t.updatedAt).filter(Boolean).sort().at(-1) ?? null
 
   let statusText = 'idle'
   if (working) {
@@ -95,12 +127,12 @@ export function buildFeed(viewer, { snapshot, usage, health, now = Date.now() })
   const map = {
     pillar: { roles: 4, sessions: usage?.sessions24h ?? 0, working },
     agents: [
-      { id: 'pa', name: 'PA', note: 'Claude app', side: 'left', state: 'idle', status: idleFor(paLast), star: true },
-      { id: 'reviewer', name: 'Reviewer', note: 'subagent', side: 'left', state: reviewerActive ? 'working' : 'idle', status: reviewerActive ? 'reviewing' : idleFor(usage?.reviewer?.lastActivityAt) },
-      { id: 'me', name: 'Sebastiaan', side: 'left', state: 'waiting', status: `${waitingTasks.length} waiting` },
-      { id: 'assistant', name: 'Assistant', note: 'agent VM', side: 'right', state: assistantActive ? 'working' : 'idle', status: assistantActive ? 'working' : idleFor(usage?.assistant?.lastActivityAt), star: true },
-      { id: 'builder', name: 'Builder', note: 'CI runner', side: 'right', state: builderRunning ? 'working' : 'idle', status: builderRunning ? 'testing' : idleFor(builderLast) },
-      { id: 'worker', name: 'Worker', side: 'right', state: 'empty', status: 'planned' }
+      { id: 'pa', name: 'PA', note: 'Claude app', side: 'left', state: 'idle', since: paLast, status: idleFor(paLast), star: true },
+      { id: 'reviewer', name: 'Reviewer', note: 'subagent', side: 'left', state: reviewer.state, since: reviewer.since, status: eventStatus(reviewer, 'reviewing', usage?.reviewer?.lastActivityAt) },
+      { id: 'me', name: 'Sebastiaan', side: 'left', state: 'waiting', since: waitingSince, status: `${waitingTasks.length} waiting` },
+      { id: 'assistant', name: 'Assistant', note: 'agent VM', side: 'right', state: assistant.state, since: assistant.since, status: eventStatus(assistant, 'working', usage?.assistant?.lastActivityAt), star: true },
+      { id: 'builder', name: 'Builder', note: 'CI runner', side: 'right', state: builderRunning ? 'working' : 'idle', since: builderLast, status: builderRunning ? 'testing' : idleFor(builderLast) },
+      { id: 'worker', name: 'Worker', note: 'subagent', side: 'right', state: worker.state, since: worker.since, status: eventStatus(worker, 'working', null) }
     ],
     groups: [
       { side: 'left', label: 'PUBLIC REPOS', repos: repos.filter((r) => !r.repo.private).map(repoNode) },
@@ -110,13 +142,11 @@ export function buildFeed(viewer, { snapshot, usage, health, now = Date.now() })
   }
 
   // --- usage -----------------------------------------------------------------
-  const knownPublic = new Set(repos.filter((r) => !r.repo.private).flatMap((r) => [r.repo.name, r.repo.fullName]))
   const days = (usage?.days ?? []).slice(-14).map(({ date, tokens }) => ({ date, tokens }))
   const tokens14 = days.reduce((n, d) => n + d.tokens, 0)
   const byRepo = new Map()
   for (const x of usage?.repos ?? []) {
-    // A repo we don't know as public counts as private: the safe side.
-    const name = owner || knownPublic.has(x.repo) ? x.repo.split('/').pop() : 'private repos'
+    const name = repoLabel(x.repo) ?? 'private repos'
     byRepo.set(name, (byRepo.get(name) ?? 0) + x.tokens)
   }
   const repoTotal = [...byRepo.values()].reduce((a, b) => a + b, 0) || 1
@@ -160,6 +190,12 @@ export function buildFeed(viewer, { snapshot, usage, health, now = Date.now() })
       }))
     : []
 
+  // --- agent events and plan limits --------------------------------------------
+  const recent = agents.recent.map((e) => ({ at: e.at, ...describeAgentEvent(e, e.repo ? (repoLabel(e.repo) ?? 'a private repo') : null) }))
+  // A window past its reset time no longer says anything about the usage.
+  const unexpired = (w) => (w && Date.parse(w.resetsAt) > now ? w : null)
+  const limits = { fiveHour: unexpired(agents.limits?.fiveHour), sevenDay: unexpired(agents.limits?.sevenDay), asOf: agents.limits?.asOf ?? null }
+
   const latest = activity[0] ? { text: activity[0].text, at: activity[0].at } : { text: 'no activity yet', at: new Date(now).toISOString() }
 
   return {
@@ -178,7 +214,8 @@ export function buildFeed(viewer, { snapshot, usage, health, now = Date.now() })
     waiting,
     map,
     activity,
-    usage: { days, sessions: (usage?.days ?? []).slice(-14).reduce((n, d) => n + d.sessions, 0), tokens: tokens14, splitLabel: 'by repo', split },
+    recent,
+    usage: { days, sessions: (usage?.days ?? []).slice(-14).reduce((n, d) => n + d.sessions, 0), tokens: tokens14, splitLabel: 'by repo', split, limits },
     thread,
     health: healthTiles
   }

@@ -6,11 +6,12 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
-const REPO = /^[A-Za-z0-9_.-]{1,100}(\/[A-Za-z0-9_.-]{1,100})?$/
+// Also used for the repo of an agent event (src/events.js).
+export const REPO = /^[A-Za-z0-9_.-]{1,100}(\/[A-Za-z0-9_.-]{1,100})?$/
 const MAX_BODY_BYTES = 16 * 1024
 
 const isCount = (n) => Number.isInteger(n) && n >= 0 && n < 1e12
-const isTime = (s) => typeof s === 'string' && s.length <= 40 && !Number.isNaN(Date.parse(s))
+export const isTime = (s) => typeof s === 'string' && s.length <= 40 && !Number.isNaN(Date.parse(s))
 
 function checkAgent(a) {
   return a && typeof a.active === 'boolean' && (a.lastActivityAt === null || isTime(a.lastActivityAt))
