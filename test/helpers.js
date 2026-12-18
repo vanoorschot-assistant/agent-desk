@@ -77,3 +77,8 @@ export function usageReport(over = {}) {
     ...over
   }
 }
+
+// An agent event as parseAgentEvent returns it.
+export function agentEvent(over = {}) {
+  return { kind: 'session_start', session: 's1', agentType: null, repo: null, at: ago(1), data: {}, ...over }
+}

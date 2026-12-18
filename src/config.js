@@ -14,7 +14,8 @@ export function loadConfig(env = process.env) {
   return {
     port: Number(env.PORT ?? 8080),
     dataDir: env.DATA_DIR ?? '/data',
-    pollSeconds: Number(env.POLL_SECONDS ?? 120),
+    // A safety net: the GitHub webhook brings changes the moment they happen.
+    pollSeconds: Number(env.POLL_SECONDS ?? 600),
 
     // Repos to watch, as owner/name. Whether a repo is private comes from
     // GitHub itself, so a repo made public later shows up by name on its own.
@@ -34,6 +35,8 @@ export function loadConfig(env = process.env) {
     // Commits made by the PA (the Claude app) carry this author email.
     paEmails: list(env.PA_EMAILS ?? 'noreply@anthropic.com'),
     waitingLabel: env.WAITING_LABEL ?? 'needs-sebastiaan',
+    // Shared secret of the GitHub webhook; without it every delivery is refused.
+    githubWebhookSecret: env.GITHUB_WEBHOOK_SECRET ?? '',
 
     // Healthchecks.io: a read-only API key is enough.
     healthchecksKey: env.HEALTHCHECKS_API_KEY ?? '',

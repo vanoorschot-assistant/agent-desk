@@ -1,7 +1,10 @@
 // The agent-desk service. Routes (all under /api/agent-desk/):
-//   GET  feed.json  the public feed, or the full feed for Sebastiaan via Access
-//   POST ingest     usage numbers from the exporter, via its Access service token
-//   GET  healthz    is the service up and has it collected anything
+//   GET  feed.json      the public feed, or the full feed for Sebastiaan via Access
+//   GET  stream         the same feed, live (Server-Sent Events)
+//   POST ingest         usage numbers from the exporter, via its Access service token
+//   POST ingest/events  agent events (hooks, doorbell, limits), same service token
+//   POST github         GitHub webhook deliveries, signed with GITHUB_WEBHOOK_SECRET
+//   GET  healthz        is the service up and has it collected anything
 // Everything else: 404.
 
 import { createServer } from 'node:http'
@@ -10,9 +13,14 @@ import { loadConfig } from './config.js'
 import { createAccessVerifier, isExporter, isOwner } from './access.js'
 import { createGitHub } from './github.js'
 import { createUsageStore, parseUsageReport } from './usage.js'
+import { createEventStore, parseAgentEvent } from './events.js'
 import { createCollector } from './collector.js'
+import { createFeedStream } from './stream.js'
+import { isSignedBy, repoToRefresh } from './webhook.js'
 
 const PREFIX = '/api/agent-desk/'
+// GitHub caps deliveries at 25 MB; the five events we use are far smaller.
+const WEBHOOK_BODY_LIMIT = 1024 * 1024
 
 function send(res, status, body, extra = {}) {
   const json = typeof body === 'string' ? body : JSON.stringify(body)
@@ -25,7 +33,7 @@ function send(res, status, body, extra = {}) {
   res.end(json)
 }
 
-function readBody(req, limit = 16 * 1024) {
+function readRawBody(req, limit) {
   return new Promise((resolve, reject) => {
     let size = 0
     const chunks = []
@@ -36,31 +44,44 @@ function readBody(req, limit = 16 * 1024) {
         req.destroy()
       } else chunks.push(c)
     })
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    req.on('end', () => resolve(Buffer.concat(chunks)))
     req.on('error', reject)
   })
 }
 
-export function createHandler({ config, collector, usage, verifyAccessJwt }) {
+const readBody = async (req, limit = 16 * 1024) => (await readRawBody(req, limit)).toString('utf8')
+
+export function createHandler({ config, collector, usage, events, stream, verifyAccessJwt }) {
+  // The verified Access claims of a request, or null.
+  const claimsOf = async (req) => {
+    const jwt = req.headers['cf-access-jwt-assertion']
+    return jwt ? await verifyAccessJwt(jwt) : null
+  }
+
   return async function handle(req, res) {
     const url = new URL(req.url, 'http://local')
     if (!url.pathname.startsWith(PREFIX)) return send(res, 404, { error: 'not found' })
     const route = url.pathname.slice(PREFIX.length)
-    const jwt = req.headers['cf-access-jwt-assertion']
 
     try {
       if (route === 'feed.json' && req.method === 'GET') {
         const feeds = collector.state.feeds
         if (!feeds) return send(res, 503, { error: 'not collected yet' })
-        const claims = jwt ? await verifyAccessJwt(jwt) : null
+        const claims = await claimsOf(req)
         // `Vary` so no cache in between hands one person's feed to another.
         return send(res, 200, isOwner(claims, config.access.ownerEmail) ? feeds.owner : feeds.public, {
           Vary: 'Cf-Access-Jwt-Assertion'
         })
       }
 
+      if (route === 'stream' && req.method === 'GET') {
+        const claims = await claimsOf(req)
+        const owner = isOwner(claims, config.access.ownerEmail)
+        return stream.open(req, res, { owner, expiresAt: owner ? claims.exp * 1000 : null, feeds: collector.state.feeds })
+      }
+
       if (route === 'ingest' && req.method === 'POST') {
-        const claims = jwt ? await verifyAccessJwt(jwt) : null
+        const claims = await claimsOf(req)
         if (!isExporter(claims, config.access.serviceClientId)) return send(res, 403, { error: 'forbidden' })
         let report
         try {
@@ -70,6 +91,35 @@ export function createHandler({ config, collector, usage, verifyAccessJwt }) {
         }
         await usage.save(report)
         collector.rebuild()
+        return send(res, 202, { ok: true })
+      }
+
+      if (route === 'ingest/events' && req.method === 'POST') {
+        const claims = await claimsOf(req)
+        if (!isExporter(claims, config.access.serviceClientId)) return send(res, 403, { error: 'forbidden' })
+        let event
+        try {
+          event = parseAgentEvent(await readBody(req))
+        } catch (e) {
+          return send(res, 400, { error: e.message })
+        }
+        events.apply(event)
+        collector.rebuild()
+        return send(res, 202, { ok: true })
+      }
+
+      if (route === 'github' && req.method === 'POST') {
+        if (!config.githubWebhookSecret) return send(res, 503, { error: 'webhook not configured' })
+        let body
+        try {
+          body = await readRawBody(req, WEBHOOK_BODY_LIMIT)
+        } catch (e) {
+          return send(res, 413, { error: e.message })
+        }
+        if (!isSignedBy(config.githubWebhookSecret, body, req.headers['x-hub-signature-256'])) return send(res, 401, { error: 'bad signature' })
+        const repo = repoToRefresh(req.headers['x-github-event'], body.toString('utf8'))
+        // Answer at once: GitHub waits at most 10 s for an answer.
+        if (repo) collector.refreshRepo(repo).catch((e) => console.error(`agent-desk: refresh ${repo}: ${e.message}`))
         return send(res, 202, { ok: true })
       }
 
@@ -89,18 +139,33 @@ export function createHandler({ config, collector, usage, verifyAccessJwt }) {
 export async function start(config = loadConfig()) {
   const usage = createUsageStore(config.dataDir)
   await usage.load()
+  const events = createEventStore()
+  const stream = createFeedStream()
   const gh = createGitHub(config)
-  const collector = createCollector({ config, gh, usage })
+
+  // A working role turns stale without any event, so rebuild (and push) the
+  // feed at that moment instead of waiting for the next poll.
+  let staleTimer = null
+  const onFeeds = (feeds) => {
+    stream.broadcast(feeds)
+    clearTimeout(staleTimer)
+    const staleAt = events.nextStaleAt()
+    if (staleAt !== null) staleTimer = setTimeout(() => collector.rebuild(), Math.max(0, staleAt - Date.now()) + 1000)
+  }
+  const collector = createCollector({ config, gh, usage, events, onFeeds })
   const verifyAccessJwt = createAccessVerifier(config.access)
 
   await collector.run()
   const timer = setInterval(() => void collector.run(), config.pollSeconds * 1000)
 
-  const server = createServer(createHandler({ config, collector, usage, verifyAccessJwt }))
+  const server = createServer(createHandler({ config, collector, usage, events, stream, verifyAccessJwt }))
   server.listen(config.port, () => console.log(`agent-desk: listening on ${config.port}, watching ${config.repos.length} repos`))
 
   const stop = () => {
     clearInterval(timer)
+    clearTimeout(staleTimer)
+    // Open streams would keep the server from closing.
+    stream.closeAll()
     server.close(() => process.exit(0))
   }
   process.on('SIGTERM', stop)
