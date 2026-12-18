@@ -24,16 +24,22 @@ All under `/api/agent-desk/`:
 | Route | Who | What |
 |---|---|---|
 | `GET feed.json` | anyone | public feed; the full feed with my Access token |
+| `GET stream` | anyone | the same feed, live (Server-Sent Events); format in `docs/agent-desk-feed.md` |
 | `POST ingest` | the exporter (Access service token) | usage totals, format in `docs/ingest.md` |
+| `POST ingest/events` | the agent VM (same service token) | agent events and plan limits, format in `docs/ingest.md` |
+| `POST github` | GitHub (signed with `GITHUB_WEBHOOK_SECRET`) | webhook: refreshes the repo it is about |
 | `GET healthz` | anyone | `200` once the first collection is done |
 
 ## Sources
 
 | Source | How | Needs |
 |---|---|---|
-| GitHub | REST API every 2 minutes per watched repo, with ETags (unchanged answers don't count against the limit) | a read-only fine-grained token per owner |
+| GitHub | a webhook the moment something happens (only that repo is read again), plus the REST API every 10 minutes per watched repo as a safety net, with ETags (unchanged answers don't count against the limit) | a read-only fine-grained token per owner, and the webhook secret |
 | Healthchecks.io | status and 30-day flips of each check | a read-only API key |
-| Agent VM | the exporter posts totals from Claude Code's logs | an Access service token |
+| Agent VM | the exporter posts totals from Claude Code's logs; hooks, the status line and the doorbell post agent events | an Access service token |
+
+Every change (webhook, agent event, usage report, poll) is pushed to the
+open streams at once.
 
 Roles come from who did something: the bot `vanoorschot-assistant` is the
 assistant (its reviews are the reviewer), commits with the PA's author email
@@ -45,6 +51,47 @@ by me is me, and `github-actions[bot]` is the builder.
 Environment variables; on VM 102 they live in `/etc/webserver/agent-desk.env`
 (root-only). Template: `secrets.example/agent-desk.env` in `webserver`.
 See `src/config.js` for every setting and its default.
+
+| Setting | What |
+|---|---|
+| `GITHUB_WEBHOOK_SECRET` | The shared secret of the GitHub webhook. Without it the service refuses every delivery (503). |
+| `POLL_SECONDS` | How often GitHub and Healthchecks are read anyway; default `600` (10 minutes). |
+
+### Setting up the GitHub webhook (Sebastiaan, once)
+
+GitHub tells the desk about a change the moment it happens. The service
+only believes a message that is signed with a secret you share with GitHub.
+
+1. **Make a secret.** Let your password manager generate a random password
+   of 32 characters or more (letters and digits). Save it there as
+   "agent-desk webhook secret".
+2. **Put it on the web VM (VM 102).** Open the settings file with
+   `sudo nano /etc/webserver/agent-desk.env`, add one line at the end:
+   `GITHUB_WEBHOOK_SECRET=` followed directly by the secret (no spaces, no
+   quotes), save with Ctrl+O, Enter, and close with Ctrl+X.
+   Check: `sudo grep -c GITHUB_WEBHOOK_SECRET /etc/webserver/agent-desk.env`
+   prints `1` (it counts the line without showing the secret).
+3. **Restart agent-desk so it reads the file again.** In the folder of the
+   webserver stack: `sudo docker compose up -d agent-desk`. (A plain
+   `docker compose restart` does not read the env file again.)
+4. **Add the webhook in GitHub**, for the organization:
+   github.com → vanoorschot-dev → Settings → Webhooks → Add webhook.
+   - Payload URL: `https://sebaslive.xyz/api/agent-desk/github`
+   - Content type: `application/json`
+   - Secret: the secret from step 1
+   - "Let me select individual events", and tick only: **Issues**,
+     **Issue comments**, **Pull requests**, **Pull request reviews**,
+     **Workflow runs**
+   - Active: on. Then "Add webhook".
+5. **Repos under your own account** (such as `SebastiaanvanOorschot/HobbyHub`)
+   are not part of the organization, and a personal account has no
+   account-wide webhook. Add the same webhook in each such repo:
+   the repo → Settings → Webhooks → Add webhook, same five fields.
+6. **Check.** In the webhook's "Recent Deliveries" tab, GitHub's first
+   message (`ping`) shows response `202`. Then comment on any issue in a
+   watched repo: a new delivery with `202` appears and the desk changes
+   within seconds. A `401` means the secret in GitHub and on VM 102 differ;
+   a `503` means the service doesn't have the secret (steps 2 and 3).
 
 ## Develop
 
