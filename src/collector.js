@@ -3,6 +3,7 @@
 // the page. A GitHub webhook refreshes one repo in between, and every
 // rebuild hands the feeds to `onFeeds` (the live stream).
 
+import { readBoard } from './board.js'
 import { readRepo, readThread } from './github.js'
 import { readHealth } from './healthchecks.js'
 import { assertNoPrivateNames, buildFeed, namesPrivateRepo, startingFeed } from './feed.js'
@@ -11,9 +12,26 @@ import { assertNoPrivateNames, buildFeed, namesPrivateRepo, startingFeed } from 
 const STORY_TRIES = 5
 
 export function createCollector({ config, gh, usage, events, onFeeds = () => {}, fetchImpl = globalThis.fetch, log = console }) {
-  const state = { snapshot: null, health: null, feeds: null, lastError: null, lastRunAt: null }
+  const state = { snapshot: null, health: null, feeds: null, lastError: null, lastRunAt: null, board: null }
   const repoCache = new Map() // fullName -> last good readRepo result
   const threadCache = new Map() // "repo#number@merged_at" -> { thread, logged: its skip was logged }
+  let boardFailing = false
+
+  // The Backlog cards to drag to Ready, or null. When the board can't be
+  // read there are none, rather than old ones that may be in Ready by now;
+  // that is logged once until a read works again.
+  async function readBoardCards() {
+    if (!config.board) return null
+    try {
+      const cards = await readBoard(gh, config.board)
+      boardFailing = false
+      return cards
+    } catch (e) {
+      if (!boardFailing) log.warn(`agent-desk: board: ${e.message}; no cards to drag until it can be read`)
+      boardFailing = true
+      return null
+    }
+  }
 
   async function readRepos(names, now) {
     const results = await Promise.allSettled(names.map((r) => readRepo(gh, r, config, now)))
@@ -65,12 +83,13 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
       thread = cached.thread
       break
     }
-    return { repos, unloaded, thread }
+    return { repos, unloaded, thread, board: state.board }
   }
 
   async function run(now = Date.now()) {
     try {
-      await readRepos(config.repos, now)
+      const [, board] = await Promise.all([readRepos(config.repos, now), readBoardCards()])
+      state.board = board
       state.snapshot = await snapshotFromCache()
     } catch (e) {
       state.lastError = e.message

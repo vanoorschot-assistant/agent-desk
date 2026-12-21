@@ -167,6 +167,15 @@ test('config reads lists and tokens from the environment', () => {
   assert.deepEqual(c.paEmails, ['noreply@anthropic.com'])
 })
 
+test('the board and the install label: defaults, another board, no board, a bad one', () => {
+  assert.deepEqual(loadConfig({}).board, { org: 'vanoorschot-dev', number: 1 })
+  assert.equal(loadConfig({}).installLabel, 'needs-install')
+  assert.deepEqual(loadConfig({ BOARD: 'example-org/12' }).board, { org: 'example-org', number: 12 })
+  assert.equal(loadConfig({ BOARD: '' }).board, null)
+  assert.throws(() => loadConfig({ BOARD: 'example-org' }), /BOARD example-org is not org\/number/)
+  assert.throws(() => loadConfig({ BOARD: 'example-org/x1' }), /is not org\/number/)
+})
+
 test('the time zone for clock times defaults to Amsterdam; an unknown one stops the start', () => {
   assert.equal(loadConfig({}).timeZone, 'Europe/Amsterdam')
   assert.equal(loadConfig({ TIME_ZONE: 'UTC' }).timeZone, 'UTC')

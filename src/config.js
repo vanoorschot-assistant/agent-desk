@@ -20,6 +20,14 @@ function timeZone(value) {
   return value
 }
 
+// "org/number" of the organization's project board, or no board when empty.
+function board(value) {
+  if (!value) return null
+  const [org, number] = value.split('/')
+  if (!org || !/^\d+$/.test(number ?? '')) throw new Error(`BOARD ${value} is not org/number`)
+  return { org, number: Number(number) }
+}
+
 export function loadConfig(env = process.env) {
   const repos = list(env.REPOS)
   return {
@@ -48,6 +56,11 @@ export function loadConfig(env = process.env) {
     // Commits made by the PA (the Claude app) carry this author email.
     paEmails: list(env.PA_EMAILS ?? 'noreply@anthropic.com'),
     waitingLabel: env.WAITING_LABEL ?? 'needs-sebastiaan',
+    // A merged change that Sebastiaan still has to install on a VM.
+    installLabel: env.INSTALL_LABEL ?? 'needs-install',
+    // The board whose Backlog tells him which card to drag to Ready next.
+    // Reading it needs the organization permission Projects: Read.
+    board: board(env.BOARD ?? 'vanoorschot-dev/1'),
     // Shared secret of the GitHub webhook; without it every delivery is refused.
     githubWebhookSecret: env.GITHUB_WEBHOOK_SECRET ?? '',
 

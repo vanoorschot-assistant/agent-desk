@@ -6,7 +6,7 @@
 
 import { isOk } from './healthchecks.js'
 import { AGENT_ROLE_COUNT, FLOW, SUBAGENT_ROLES } from './roles.js'
-import { whatWaits } from './waiting.js'
+import { nextSteps } from './waiting.js'
 
 export function since(iso, now) {
   if (!iso) return ''
@@ -47,24 +47,48 @@ function secretaryTile(assistant, { lastRunResult, queue }, now) {
   return { state: assistant.state, since: assistant.since, status: roleStatus(assistant, 'working', now) }
 }
 
-const WAITING_TEXTS = {
-  'open-pr': { verb: 'Open the pull request for', meta: 'the branch is ready, no pull request yet', action: 'Open PR' },
-  review: { verb: 'Review and merge', meta: 'pull request ready', action: 'Review PR' },
-  answer: { verb: 'Answer', meta: 'the agents need your answer', action: 'Answer' }
+const ref = (item) => `${item.repo.name}#${item.number}`
+
+// The row of each next step. A step without a link has no button
+// (`url` and `action` null): the desk never makes a link up itself.
+const STEPS = {
+  merge: (item) => ({
+    title: `Merge PR ${ref(item)} — ${item.title}`,
+    meta: item.draft ? 'review-gate green · a draft: click Ready for review, then merge' : 'review-gate green',
+    url: item.url,
+    action: 'Merge'
+  }),
+  open: (item) => ({
+    title: `Open the pull request for ${ref(item)} — ${item.title}`,
+    meta: item.compare.url ? 'handed off, no pull request yet' : 'handed off, but the hand-off has no link to open the pull request',
+    url: item.compare.url,
+    action: item.compare.url ? 'Open PR' : null
+  }),
+  answer: (item) => ({
+    title: `Answer ${ref(item)} — ${item.botFirstLine || item.title}`,
+    meta: item.botFirstLine ? item.title : 'the agents need your answer',
+    url: item.botCommentUrl ?? item.url,
+    action: 'Answer'
+  }),
+  install: (item) => ({
+    title: `Desktop session: install ${ref(item)} — ${item.title}`,
+    meta: item.runbook ? 'install it on the VM, then post your report' : 'no runbook step named in the hand-off',
+    url: item.runbook,
+    action: item.runbook ? 'Runbook' : null
+  }),
+  drag: (item) => ({
+    title: `Drag ${ref(item)} to Ready — ${item.title}`,
+    meta: 'top of Backlog, nothing open blocks it',
+    url: item.boardUrl,
+    action: 'Board'
+  })
 }
 
-// One line of "waiting on you" (owner only).
-function waitingItem(line) {
-  const texts = WAITING_TEXTS[line.action]
-  const { item } = line
-  const url = { 'open-pr': item.compare?.url, review: item.url, answer: item.botCommentUrl ?? item.url }[line.action]
-  return {
-    title: `${texts.verb} ${item.repo.name}#${item.number} — ${item.title}`,
-    meta: line.closes.length ? `${texts.meta} · closes ${line.closes.map((i) => `${i.repo.name}#${i.number}`).join(', ')}` : texts.meta,
-    at: line.at,
-    url,
-    action: texts.action
-  }
+// One row of "your next step" (owner only).
+function nextStepItem(line) {
+  const row = STEPS[line.action](line.item)
+  const closes = line.closes.length ? ` · closes ${line.closes.map(ref).join(', ')}` : ''
+  return { kind: line.action, ...row, meta: `${row.meta}${closes}`, at: line.at }
 }
 
 // Public names for Healthchecks checks; first match wins.
@@ -118,8 +142,8 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   // or a repo that hasn't loaded yet: then it is private too.
   const namesPrivate = (text) => namesPrivateRepo(text, snapshot)
 
-  // --- what waits on Sebastiaan ---------------------------------------------
-  const { lines: waitingLines, queued } = whatWaits(repos)
+  // --- Sebastiaan's next steps -------------------------------------------------
+  const { lines: waitingLines, queued, fixing: fixingLines } = nextSteps(repos, snapshot?.board)
   const queuedRefs = queued.map((q) => `${q.repo.name}#${q.number} (${clock(q.at, timeZone)})`)
   // The time of his answer is owner-only, like its text.
   const queue = queued.length
@@ -237,8 +261,10 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     text: owner ? `${c.status} · last ping ${since(c.lastPing, now) || 'never'}${c.lastPing ? ' ago' : ''}` : isOk(c.status) ? 'running' : 'needs attention'
   }))
 
-  const waiting = owner ? waitingLines.slice(0, WAITING_SHOWN).map(waitingItem) : []
+  const waiting = owner ? waitingLines.slice(0, WAITING_SHOWN).map(nextStepItem) : []
   const waitingNotShown = owner ? Math.max(0, waitingLines.length - WAITING_SHOWN) : 0
+  // What the Secretary is still fixing before a pull request can be merged.
+  const fixing = owner ? fixingLines.map((f) => ({ text: `fixing PR ${ref(f.item)}: ${f.reason}`, at: f.item.createdAt, url: f.item.url })) : []
 
   // --- agent events and plan limits --------------------------------------------
   const recent = agents.recent.map((e) => ({ at: e.at, ...describeAgentEvent(e, e.repo ? (repoLabel(e.repo) ?? 'a private repo') : null) }))
@@ -263,6 +289,7 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     },
     waiting,
     waitingNotShown,
+    fixing,
     map,
     activity,
     recent,
