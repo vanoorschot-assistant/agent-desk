@@ -66,18 +66,23 @@ export function roleOf(login, config, { paCommit = false, review = false } = {})
   return null // someone else: not shown
 }
 
-// Who wrote a pull request. Work from the assistant comes from its fork; work
-// from the PA is pushed as Sebastiaan, but its commits carry the PA's email.
-export function authorRole(pr, by, config, paShas) {
-  if (pr.headOwner && pr.headOwner.toLowerCase() === config.assistantLogin.toLowerCase()) return 'assistant'
-  if (pr.byPa || (pr.headSha && paShas.has(pr.headSha))) return roleOf(config.ownerLogin, config, { paCommit: true })
-  return roleOf(by ?? pr.author, config)
-}
-
 // Whether a login is the bot's or Sebastiaan's (the PA pushes as him): only
 // their own words reach the public feed. Anyone can open an issue or a pull
 // request on a public repo.
 export const isTeam = (login, config) => sameLogin(login, config.assistantLogin) || sameLogin(login, config.ownerLogin)
+
+// Who wrote a pull request. Work from the assistant comes from its fork; work
+// from the PA is pushed as Sebastiaan, but its commits carry the PA's email.
+// Both count only for a pull request the bot or Sebastiaan opened: anyone can
+// open one from a branch of the bot's public fork, or with commits that carry
+// the PA's email.
+export function authorRole(pr, by, config, paShas) {
+  const author = by ?? pr.author
+  if (!isTeam(author, config)) return roleOf(author, config)
+  if (pr.headOwner && pr.headOwner.toLowerCase() === config.assistantLogin.toLowerCase()) return 'assistant'
+  if (pr.byPa || (pr.headSha && paShas.has(pr.headSha))) return roleOf(config.ownerLogin, config, { paCommit: true })
+  return roleOf(author, config)
+}
 
 // What the public feed shows instead of a title someone else wrote.
 export const FROM_OTHERS = { issue: 'an issue from someone else', pr: 'a pull request from someone else' }
@@ -174,7 +179,8 @@ export function describeEvent(ev, repo, config, paShas, prs = new Map(), issueTi
       return null
   }
   if (!role) return null
-  return { at: ev.created_at, role, who: WHO[role], repo: repo.fullName, private: repo.private, ...line }
+  // `id` is GitHub's own for the event: it tells two lines of the same second apart.
+  return { id: ev.id, at: ev.created_at, role, who: WHO[role], repo: repo.fullName, private: repo.private, ...line }
 }
 
 // Comments are read this far back: far enough for a hand-off, and the day
@@ -524,9 +530,9 @@ export async function readRepo(gh, fullName, config, now = Date.now()) {
 
   const openPulls = pulls.filter((pr) => pr.state === 'open')
 
-  // `author` wrote the title; `by` is who works on it (the bot for a pull
-  // request from its fork).
-  const task = (kind, item, by) => ({ kind, number: item.number, title: item.title, url: item.html_url, by, author: item.user?.login, fromTeam: isTeam(item.user?.login, config), updatedAt: item.updated_at, draft: Boolean(item.draft) })
+  // `fromTeam`: whether the bot or Sebastiaan wrote the title; `by` is who
+  // works on it (the bot for their pull request from its fork).
+  const task = (kind, item, by) => ({ kind, number: item.number, title: item.title, url: item.html_url, by, fromTeam: isTeam(item.user?.login, config), updatedAt: item.updated_at, draft: Boolean(item.draft) })
   const openTasks = [
     ...openPulls.map((pr) => task('pr', pr, authorRole(prs.get(pr.number), pr.user?.login, config, paShas) === 'assistant' ? config.assistantLogin : pr.user?.login)),
     ...realIssues.filter((i) => i.state === 'open').map((i) => task('issue', i, i.user?.login))
@@ -588,5 +594,5 @@ export async function readThread(gh, repo, pr, config, paShas) {
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
     .slice(-8)
 
-  return { repo, number: pr.number, title: pr.title, author, fromTeam: isTeam(author, config), url: pr.html_url, messages }
+  return { repo, number: pr.number, title: pr.title, fromTeam: isTeam(author, config), url: pr.html_url, messages }
 }

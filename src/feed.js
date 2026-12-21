@@ -28,6 +28,7 @@ export function clock(iso, timeZone) {
 
 const NO_NEWS = 'No news since the desk restarted'
 const STARTING = 'the desk is starting'
+const NO_STORY = { title: 'no finished task yet this week', url: null, messages: [] }
 const WAITING_SHOWN = 5
 
 // The status line of a role from the agent events.
@@ -212,7 +213,7 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   const activity = repos
     .flatMap((r) => r.activity)
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
-    .map((e) => ({ key: `activity ${e.repo}@${e.at}`, line: { at: e.at, role: e.role, who: e.who, text: priv(e.text, namesPrivate(e.publicText) ? e.publicPlain : e.publicText) } }))
+    .map((e) => ({ key: `activity ${e.repo} event ${e.id}`, line: { at: e.at, role: e.role, who: e.who, text: priv(e.text, namesPrivate(e.publicText) ? e.publicPlain : e.publicText) } }))
     .filter(({ key, line }) => shown(key, line))
     .slice(0, 10)
     .map(({ line }) => line)
@@ -284,9 +285,13 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     }))
   })
   const t = snapshot?.thread
-  const told = t && story(t)
-  // A public repo's story is checked whole and uncut, as the collector does.
-  const thread = told && shown(`story ${t.repo.fullName}#${t.number}`, hidden(t.repo) ? told : t) ? told : { title: 'no finished task yet this week', url: null, messages: [] }
+  let thread = NO_STORY
+  if (t) {
+    const told = story(t)
+    // A public repo's story is checked whole and uncut, as the collector does.
+    const checked = hidden(t.repo) ? told : t
+    if (shown(`story ${t.repo.fullName}#${t.number}`, checked)) thread = told
+  }
 
   // --- server ---------------------------------------------------------------------
   const checks = health ?? []

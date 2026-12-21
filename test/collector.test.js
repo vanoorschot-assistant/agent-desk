@@ -69,9 +69,11 @@ test('one public line that would name a private repo is left out, logged once; t
   const c = createCollector({ config: testConfig(), gh: fakeGh({}), usage, events: createEventStore(), log })
   await c.run(NOW)
   // Pretend a private repo name ended up in a public line.
-  const leaky = { at: ago(1), role: 'assistant', who: 'assistant', text: 'pushed to link-pilot/x', publicText: 'pushed to link-pilot', publicPlain: 'pushed to link-pilot', repo: 'vanoorschot-dev/link-pilot', private: true }
+  const leaky = { id: 'e1', at: ago(1), role: 'assistant', who: 'assistant', text: 'pushed to link-pilot/x', publicText: 'pushed to link-pilot', publicPlain: 'pushed to link-pilot', repo: 'vanoorschot-dev/link-pilot', private: true }
+  // a second line in the same second is told apart by its event id
+  const twin = { ...leaky, id: 'e3', text: 'pushed to link-pilot/y' }
   const fine = { at: ago(2), role: 'me', who: 'Sebastiaan', text: 'closed HobbyHub#5', publicText: 'closed HobbyHub#5', publicPlain: 'closed HobbyHub#5', repo: 'SebastiaanvanOorschot/HobbyHub', private: false }
-  c.state.snapshot.repos[1].activity.push(leaky)
+  c.state.snapshot.repos[1].activity.push(leaky, twin)
   c.state.snapshot.repos[0].activity.push(fine)
   c.rebuild(NOW)
   c.rebuild(NOW)
@@ -79,8 +81,11 @@ test('one public line that would name a private repo is left out, logged once; t
   assert.equal(c.state.lastError, null)
   assert.deepEqual(pub.activity.map((a) => a.text), ['closed HobbyHub#5'])
   assert.doesNotThrow(() => assertNoPrivateNames(pub, c.state.snapshot))
-  assert.deepEqual(c.state.feeds.owner.activity.map((a) => a.text), ['pushed to link-pilot/x', 'closed HobbyHub#5'])
-  assert.deepEqual(log.lines, [`agent-desk: public feed: activity vanoorschot-dev/link-pilot@${ago(1)} names a private repo; left out`])
+  assert.deepEqual(c.state.feeds.owner.activity.map((a) => a.text), ['pushed to link-pilot/x', 'pushed to link-pilot/y', 'closed HobbyHub#5'])
+  assert.deepEqual(log.lines, [
+    'agent-desk: public feed: activity vanoorschot-dev/link-pilot event e1 names a private repo; left out',
+    'agent-desk: public feed: activity vanoorschot-dev/link-pilot event e3 names a private repo; left out'
+  ])
 })
 
 test('a webhook refresh reads only that repo and hands the feeds on', async () => {

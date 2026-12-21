@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { closedBy, compareLinkIn, createGitHub, describeEvent, openLinkIn, readRepo, readThread, roleOf, runbookIn } from '../src/github.js'
+import { createEventStore } from '../src/events.js'
 import { assertNoPrivateNames, buildFeed } from '../src/feed.js'
 import { nextSteps } from '../src/waiting.js'
 import { NOW, ago, repoResult, testConfig } from './helpers.js'
@@ -206,12 +207,7 @@ test('reads a private repo: tasks, merged work, PA commits, the runner', async (
   const r = await readRepo(gh, 'vanoorschot-dev/link-pilot', cfg, NOW)
   assert.equal(r.repo.private, true)
   assert.equal(r.activity[0].role, 'pa')
-  assert.deepEqual(r.openTasks.map((t) => [t.kind, t.number, t.author, t.fromTeam]), [
-    ['pr', 907, 'SebastiaanvanOorschot', true],
-    ['pr', 909, 'vanoorschot-assistant', true],
-    ['issue', 905, 'vanoorschot-assistant', true],
-    ['pr', 906, 'SebastiaanvanOorschot', true]
-  ])
+  assert.deepEqual(r.openTasks.map((t) => [t.kind, t.number, t.fromTeam]), [['pr', 907, true], ['pr', 909, true], ['issue', 905, true], ['pr', 906, true]])
   const conv = (n) => r.conversations.find((c) => c.number === n)
   assert.deepEqual(r.conversations.map((c) => [c.kind, c.number, c.labelled]), [['issue', 905, true], ['pr', 909, false], ['pr', 907, false], ['pr', 906, false]])
   assert.deepEqual(conv(905), {
@@ -662,14 +658,43 @@ test('a merged pull request becomes a short conversation', async () => {
   assert.equal(t.messages.at(-1).generic, 'Merges. Nothing ships without this step.')
 })
 
-test("the story of someone else's pull request from the bot's fork says whose words are whose", async () => {
+test("the story of someone else's pull request from the bot's fork: its opening is nobody's on the team", async () => {
   const gh = fakeGh([
     ['/repos/SebastiaanvanOorschot/HobbyHub/pulls/6/reviews', []],
     ['/repos/SebastiaanvanOorschot/HobbyHub/issues/6/comments', [{ body: 'Thanks', created_at: ago(20), user: { login: 'SebastiaanvanOorschot' } }]]
   ])
   const pr = { number: 6, title: 'A stranger title', html_url: 'u6', created_at: ago(30), merged_at: ago(10), user: { login: 'stranger' }, head: { sha: 's6', repo: { owner: { login: BOT } } }, merged_by: { login: 'SebastiaanvanOorschot' } }
   const t = await readThread(gh, pub, pr, cfg, new Set())
-  assert.equal(t.author, 'stranger')
   assert.equal(t.fromTeam, false)
-  assert.deepEqual(t.messages.map((m) => [m.role, m.fromTeam]), [['assistant', false], ['me', true], ['me', true]])
+  // the opening line is the stranger's: not the assistant's, so not told
+  assert.deepEqual(t.messages.map((m) => [m.role, m.fromTeam, m.text]), [['me', true, 'Thanks'], ['me', true, 'Merged.']])
+})
+
+test("someone else's pull request from the bot's fork, or with the PA's email, is not the team's work", async () => {
+  const base = '/repos/SebastiaanvanOorschot/HobbyHub'
+  const fromBotFork = { number: 11, state: 'open', title: 'A stranger title', html_url: 'u11', user: { login: 'stranger' }, created_at: ago(9), updated_at: ago(1), draft: false, head: { label: `${BOT}:b1`, sha: 's11', repo: { owner: { login: BOT } } } }
+  const gh = fakeGh([
+    [`${base}/events`, [{ id: 'e1', type: 'PullRequestEvent', payload: { action: 'opened', number: 11 }, actor: { login: 'stranger' }, created_at: ago(2) }]],
+    [`${base}/pulls`, [fromBotFork]],
+    [`${base}/`, []],
+    [base, { private: false }]
+  ])
+  const r = await readRepo(gh, 'SebastiaanvanOorschot/HobbyHub', cfg, NOW)
+  // not the assistant's task, and no activity line for it
+  assert.deepEqual(r.openTasks.map((t) => [t.number, t.by, t.fromTeam]), [[11, 'stranger', false]])
+  assert.deepEqual(r.activity, [])
+  // nor a Secretary's or Merge row on the owner's side
+  assert.deepEqual(r.conversations, [])
+
+  // While the Secretary works, the public status and tile don't claim it.
+  const events = createEventStore()
+  events.apply({ kind: 'doorbell_rang', session: null, agentType: null, repo: null, at: ago(1), data: {} })
+  const feed = buildFeed('public', { snapshot: { repos: [r] }, usage: null, health: null, agents: events.view(NOW), now: NOW })
+  assert.equal(feed.status.text, '1 agent working')
+  assert.deepEqual(feed.map.groups[0].repos[0].tasks, [{ text: 'a pull request from someone else', status: 'in review', state: 'idle' }])
+
+  // A stranger's commits may carry the PA's email too: not the PA's work.
+  const prs = new Map([[12, { title: 'T', author: 'stranger', headSha: 'pa1' }]])
+  const opened = { type: 'PullRequestEvent', payload: { action: 'opened', number: 12 }, actor: { login: 'stranger' }, created_at: ago(2) }
+  assert.equal(describeEvent(opened, pub, cfg, new Set(['pa1']), prs), null)
 })

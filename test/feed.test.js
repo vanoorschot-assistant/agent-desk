@@ -34,7 +34,7 @@ function input(over = {}) {
     mergedPrs7d: 1,
     paLastAt: ago(20),
     activity: [{ at: ago(20), role: 'pa', who: 'PA', text: 'opened HobbyHub#2 — Agent desk', publicText: 'opened HobbyHub#2 — Agent desk', private: false }],
-    openTasks: [{ kind: 'pr', number: 3, title: 'Draft', url: 'u3', by: 'SebastiaanvanOorschot', author: 'SebastiaanvanOorschot', fromTeam: true, updatedAt: ago(30), draft: true }]
+    openTasks: [{ kind: 'pr', number: 3, title: 'Draft', url: 'u3', by: 'SebastiaanvanOorschot', fromTeam: true, updatedAt: ago(30), draft: true }]
   })
   return {
     snapshot: {
@@ -111,8 +111,8 @@ test('a public repo text that names a private repo is shown without it', () => {
       { at: ago(4), role: 'pa', who: 'PA', text: 'opened HobbyHub#2 — Agent desk', publicText: 'opened HobbyHub#2 — Agent desk', publicPlain: 'opened HobbyHub#2', private: false }
     ],
     openTasks: [
-      { kind: 'pr', number: 4, title: 'Fix link-pilot', url: 'u4', by: 'vanoorschot-assistant', author: 'vanoorschot-assistant', fromTeam: true, updatedAt: ago(2), draft: false },
-      { kind: 'issue', number: 6, title: 'Dark mode', url: 'u6', by: 'SebastiaanvanOorschot', author: 'SebastiaanvanOorschot', fromTeam: true, updatedAt: ago(5), draft: false }
+      { kind: 'pr', number: 4, title: 'Fix link-pilot', url: 'u4', by: 'vanoorschot-assistant', fromTeam: true, updatedAt: ago(2), draft: false },
+      { kind: 'issue', number: 6, title: 'Dark mode', url: 'u6', by: 'SebastiaanvanOorschot', fromTeam: true, updatedAt: ago(5), draft: false }
     ]
   })
   const snapshot = { repos: [pubRepo, repoResult({ fullName: 'vanoorschot-dev/link-pilot', private: true })], thread: null }
@@ -126,7 +126,7 @@ test('a public repo text that names a private repo is shown without it', () => {
 })
 
 // An open task on the map as readRepo gives it.
-const task = (kind, number, title, author) => ({ kind, number, title, url: `u${number}`, by: author, author, fromTeam: ['SebastiaanvanOorschot', 'vanoorschot-assistant'].includes(author), updatedAt: ago(number), draft: false })
+const task = (kind, number, title, author) => ({ kind, number, title, url: `u${number}`, by: author, fromTeam: ['SebastiaanvanOorschot', 'vanoorschot-assistant'].includes(author), updatedAt: ago(number), draft: false })
 
 test("someone else's titles are generic in the public feed; ours are shown", () => {
   const pubRepo = repoResult({
@@ -158,12 +158,11 @@ test("the story of someone else's pull request: its title and words are generic 
     repo: repo.repo,
     number: 6,
     title: 'A stranger title',
-    author: 'stranger',
     fromTeam: false,
     url: 'u6',
     messages: [
-      // from a branch of the bot's fork, so its role is the assistant's
-      { at: ago(30), role: 'assistant', fromTeam: false, text: 'Opened: A stranger title', generic: 'Opens a pull request.' },
+      // the builder has a role, but its words aren't the bot's or Sebastiaan's
+      { at: ago(30), role: 'builder', fromTeam: false, text: 'A workflow comment', generic: 'Comments.' },
       { at: ago(20), role: 'me', fromTeam: true, text: 'Looks good', generic: 'Comments.' },
       { at: ago(10), role: 'me', fromTeam: true, text: 'Merged.', generic: 'Merges. Nothing ships without this step.' }
     ]
@@ -172,10 +171,10 @@ test("the story of someone else's pull request: its title and words are generic 
   const pub = buildFeed('public', input)
   assert.equal(pub.thread.title, 'HobbyHub#6 · a pull request from someone else')
   assert.equal(pub.thread.url, 'u6')
-  assert.deepEqual(pub.thread.messages.map((m) => m.text), ['Opens a pull request.', 'Looks good', 'Merged.'])
+  assert.deepEqual(pub.thread.messages.map((m) => m.text), ['Comments.', 'Looks good', 'Merged.'])
   const owner = buildFeed('owner', input)
   assert.equal(owner.thread.title, 'HobbyHub#6 · A stranger title')
-  assert.equal(owner.thread.messages[0].text, 'Opened: A stranger title')
+  assert.equal(owner.thread.messages[0].text, 'A workflow comment')
 })
 
 test('a public item that would still name a private repo is left out, not the whole feed', () => {
@@ -184,7 +183,7 @@ test('a public item that would still name a private repo is left out, not the wh
     fullName: 'SebastiaanvanOorschot/HobbyHub',
     private: false,
     activity: [
-      { at: ago(2), role: 'me', who: 'Sebastiaan', text: 'x', publicText: 'pushed to link-pilot', publicPlain: 'pushed to link-pilot', repo: 'SebastiaanvanOorschot/HobbyHub', private: false },
+      { id: 'e2', at: ago(2), role: 'me', who: 'Sebastiaan', text: 'x', publicText: 'pushed to link-pilot', publicPlain: 'pushed to link-pilot', repo: 'SebastiaanvanOorschot/HobbyHub', private: false },
       { at: ago(3), role: 'me', who: 'Sebastiaan', text: 'closed HobbyHub#5', publicText: 'closed HobbyHub#5', publicPlain: 'closed HobbyHub#5', repo: 'SebastiaanvanOorschot/HobbyHub', private: false }
     ]
   })
@@ -195,7 +194,7 @@ test('a public item that would still name a private repo is left out, not the wh
   assert.equal(pub.latest.text, 'closed HobbyHub#5')
   assert.equal(pub.thread.title, 'no finished task yet this week')
   assert.doesNotThrow(() => assertNoPrivateNames(pub, snapshot))
-  assert.deepEqual(leftOut, [`activity SebastiaanvanOorschot/HobbyHub@${ago(2)}`, 'story SebastiaanvanOorschot/HobbyHub#4'])
+  assert.deepEqual(leftOut, ['activity SebastiaanvanOorschot/HobbyHub event e2', 'story SebastiaanvanOorschot/HobbyHub#4'])
   // the owner feed keeps everything
   assert.equal(buildFeed('owner', { snapshot, usage: null, health: null, now: NOW }).activity.length, 2)
 })
