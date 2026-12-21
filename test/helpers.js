@@ -14,6 +14,11 @@ export function testConfig(over = {}) {
     assistantLogin: 'vanoorschot-assistant',
     paEmails: ['noreply@anthropic.com'],
     waitingLabel: 'needs-sebastiaan',
+    installLabel: 'needs-install',
+    defaultBranches: { 'vanoorschot-dev/webserver': 'main' },
+    // the gate's tests use link-pilot
+    gateRepos: ['vanoorschot-dev/link-pilot'],
+    board: null,
     healthchecksKey: '',
     healthchecksUrl: 'https://hc.test',
     access: { teamDomain: 'team.cloudflareaccess.com', aud: 'aud-1', ownerEmail: 'seb@example.com', serviceClientId: 'client-1.access' },
@@ -49,6 +54,7 @@ export function repoResult({ fullName, private: isPrivate, ...over }) {
     activity: [],
     openTasks: [],
     conversations: [],
+    installs: [],
     mergedPrs7d: 0,
     closedIssues7d: 0,
     recentMerged: [],
@@ -90,16 +96,24 @@ export function conversation(over = {}) {
     draft: false,
     labelled: false,
     head: null,
+    headSha: null,
     closes: [],
     labelAt: null,
     botCommentUrl: null,
+    botFirstLine: null,
+    handedOff: false,
     compare: null,
+    gate: null,
     ownerAnsweredAt: null,
     // a pull request by the bot or Sebastiaan, unless a test says otherwise
     fromTeam: over.kind === 'pr',
+    bySecretary: false,
     ...over
   }
 }
+
+// The review gate as readRepo reads it.
+export const gate = (state, reason = '') => ({ state, reason })
 
 // The doorbell starting the Secretary, as an agent event.
 export const rang = (at) => ({ kind: 'doorbell_rang', session: null, at })

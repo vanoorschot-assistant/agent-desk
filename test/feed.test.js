@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { assertNoPrivateNames, buildFeed, since, startingFeed } from '../src/feed.js'
 import { createEventStore } from '../src/events.js'
-import { NOW, agentEvent, ago, conversation, rang, repoResult, usageReport } from './helpers.js'
+import { NOW, agentEvent, ago, conversation, gate, rang, repoResult, usageReport } from './helpers.js'
 
 // The event state after these events, as the collector hands it to the feed.
 function agentsAfter(list, now = NOW) {
@@ -68,8 +68,8 @@ test('owner feed has the details', () => {
   assert.equal(f.stats.waiting, 2)
   assert.equal(f.stats.uptime30d, 97)
   assert.deepEqual(f.waiting, [
-    { title: 'Answer link-pilot#905 — Question', meta: 'the agents need your answer', at: ago(9), url: 'u5#c1', action: 'Answer' },
-    { title: 'Review and merge link-pilot#909 — A rather long secret title for the task', meta: 'pull request ready', at: ago(4), url: 'u9', action: 'Review PR' }
+    { kind: 'answer', title: 'Answer link-pilot#905 — Question', meta: 'the agents need your answer', at: ago(9), url: 'u5#c1', action: 'Answer' },
+    { kind: 'answer', title: 'Answer link-pilot#909 — A rather long secret title for the task', meta: 'the agents need your answer', at: ago(4), url: 'u9', action: 'Answer' }
   ])
   assert.equal(f.waitingNotShown, 0)
   assert.equal(f.activity[0].text, 'pushed 2 commits to link-pilot/fix')
@@ -245,29 +245,105 @@ function waitingInput(privConversations, pubConversations = []) {
   const pub = repoResult({ fullName: 'SebastiaanvanOorschot/HobbyHub', private: false, conversations: pubConversations })
   return input({ snapshot: { repos: [pub, priv], thread: null }, agents: undefined, timeZone: 'Europe/Amsterdam' })
 }
-const compare = { url: 'https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:b1', head: 'vanoorschot-assistant:b1' }
+// The link exactly as the Secretary's hand-off gives it, query and all.
+const compare = { url: 'https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:b1?quick_pull=1&title=Make+a+PR&body=Closes+%23901', head: 'vanoorschot-assistant:b1' }
+const handOff = `READY TO MERGE: ${'a'.repeat(40)} · reviewer APPROVE · security NO BLOCKERS`
+const card = { repo: { fullName: 'vanoorschot-dev/link-pilot', name: 'link-pilot' }, number: 906, title: 'Example card', url: 'u6', at: ago(15), boardUrl: 'https://github.com/orgs/vanoorschot-dev/projects/1' }
+const install = (runbook) => ({ kind: 'issue', number: 905, title: 'Example install', url: 'u5', createdAt: ago(300), labelAt: ago(25), runbook })
+const runbook = 'https://github.com/vanoorschot-dev/link-pilot/blob/master/docs/runbook.md#step-3'
 
-test('the three kinds of waiting items, with their buttons and links', () => {
+test('every kind of next step, with its button and link', () => {
   const inp = waitingInput([
-    conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), compare, botCommentUrl: 'c1' }),
-    conversation({ number: 902, title: 'A question', labelled: true, labelAt: ago(40), botCommentUrl: 'c2' }),
-    conversation({ number: 903, title: 'The fix', labelled: true, labelAt: ago(30), createdAt: ago(70) }),
-    conversation({ kind: 'pr', number: 904, title: 'Fix it', url: 'u4', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#903'] })
+    conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, botFirstLine: handOff, compare, botCommentUrl: 'c1' }),
+    conversation({ number: 902, title: 'A question', labelled: true, labelAt: ago(40), botFirstLine: 'Which port should the service use?', botCommentUrl: 'c2' }),
+    conversation({ number: 903, title: 'The fix', labelled: true, labelAt: ago(30), createdAt: ago(70), handedOff: true, botFirstLine: handOff }),
+    conversation({ kind: 'pr', number: 904, title: 'Fix it', url: 'u4', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#903'], gate: gate('success') })
   ])
+  inp.snapshot.repos[1].installs = [install(runbook)]
+  inp.snapshot.board = [card]
   const f = buildFeed('owner', inp)
   assert.deepEqual(f.waiting, [
-    { title: 'Open the pull request for link-pilot#901 — Make a PR', meta: 'the branch is ready, no pull request yet', at: ago(50), url: compare.url, action: 'Open PR' },
-    { title: 'Answer link-pilot#902 — A question', meta: 'the agents need your answer', at: ago(40), url: 'c2', action: 'Answer' },
-    { title: 'Review and merge link-pilot#904 — Fix it', meta: 'pull request ready · closes link-pilot#903', at: ago(20), url: 'u4', action: 'Review PR' }
+    // green only says the hand-off was written: the meta sends him to the verdicts
+    { kind: 'merge', title: 'Merge PR link-pilot#904 — Fix it', meta: 'review-gate green · check the verdicts on link-pilot#903 first · closes link-pilot#903', at: ago(20), url: 'u4', action: 'Merge' },
+    // the link from the hand-off, not rebuilt: with its title and Closes
+    { kind: 'open', title: 'Open the pull request for link-pilot#901 — Make a PR', meta: 'handed off, no pull request yet', at: ago(50), url: compare.url, action: 'Open PR' },
+    { kind: 'answer', title: 'Answer link-pilot#902 — Which port should the service use?', meta: 'A question', at: ago(40), url: 'c2', action: 'Answer' },
+    { kind: 'install', title: 'Desktop session: install link-pilot#905 — Example install', meta: 'install it on the VM, then post your report', at: ago(25), url: runbook, action: 'Runbook' },
+    { kind: 'drag', title: 'Drag link-pilot#906 to Ready — Example card', meta: 'top of Backlog, nothing open blocks it', at: ago(15), url: card.boardUrl, action: 'Board' }
   ])
-  assert.equal(f.stats.waiting, 3)
-  assert.equal(agent(f, 'me').status, '3 waiting')
+  // The drag row is a suggestion: it isn't counted as waiting.
+  assert.equal(f.stats.waiting, 4)
+  assert.equal(agent(f, 'me').status, '4 waiting')
 
+  // The public feed only counts: no rows, no links, no titles.
   const pub = buildFeed('public', inp)
   assert.deepEqual(pub.waiting, [])
   assert.equal(pub.waitingNotShown, 0)
+  assert.equal(pub.stats.waiting, 4)
   assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
-  assert.doesNotMatch(JSON.stringify(pub), /link-pilot|compare|Make a PR/)
+  assert.doesNotMatch(JSON.stringify(pub), /link-pilot|compare|quick_pull|Make a PR|runbook|projects\/1|Example card/)
+})
+
+test('only Backlog cards to drag: shown, but nothing counts as waiting', () => {
+  const inp = waitingInput([])
+  inp.snapshot.board = [card, { ...card, number: 907, at: ago(5) }]
+  const f = buildFeed('owner', inp)
+  assert.deepEqual(f.waiting.map((w) => w.kind), ['drag', 'drag'])
+  assert.equal(f.stats.waiting, 0)
+  assert.equal(agent(f, 'me').status, '0 waiting')
+  assert.equal(agent(f, 'me').since, null)
+  assert.equal(buildFeed('public', inp).stats.waiting, 0)
+})
+
+test('no link in the hand-off or no runbook step: the row has no button', () => {
+  const inp = waitingInput([conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, compare: { url: null, head: null } })])
+  inp.snapshot.repos[1].installs = [install(null)]
+  const f = buildFeed('owner', inp)
+  assert.deepEqual(f.waiting.map((w) => [w.kind, w.meta, w.url, w.action]), [
+    ['open', 'handed off, but the hand-off has no link to open the pull request', null, null],
+    ['install', 'no runbook step named in the hand-off', null, null]
+  ])
+})
+
+test('a green draft says to mark it ready first', () => {
+  const f = buildFeed('owner', waitingInput([conversation({ kind: 'pr', number: 904, title: 'Fix it', draft: true, closes: ['vanoorschot-dev/link-pilot#903'], gate: gate('success') })]))
+  assert.equal(f.waiting[0].meta, 'review-gate green · check the verdicts on link-pilot#903 first · a draft: click Ready for review, then merge')
+})
+
+test('a green pull request without a closing reference: the verdicts are on the pull request', () => {
+  const f = buildFeed('owner', waitingInput([conversation({ kind: 'pr', number: 904, title: 'Fix it', gate: gate('success') })]))
+  assert.equal(f.waiting[0].meta, 'review-gate green · check the verdicts on the pull request first')
+  // an issue in its own repo keeps the repo's name as written
+  const own = buildFeed('owner', waitingInput([], [conversation({ kind: 'pr', number: 8, closes: ['sebastiaanvanoorschot/hobbyhub#7'], gate: gate('success') })]))
+  assert.equal(own.waiting[0].meta, 'review-gate green · check the verdicts on HobbyHub#7 first')
+})
+
+test("a red gate is the Secretary's to fix, in the owner feed only", () => {
+  const inp = waitingInput([
+    conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, compare }),
+    conversation({ kind: 'pr', number: 904, title: 'Fix it', url: 'u4', createdAt: ago(20), head: 'vanoorschot-assistant:b1', bySecretary: true, gate: gate('failure', 'no Closes #N in the pull request description') })
+  ])
+  const f = buildFeed('owner', inp)
+  assert.deepEqual(f.waiting, [])
+  assert.equal(f.stats.waiting, 0)
+  assert.deepEqual(f.fixing, [{ text: 'fixing PR link-pilot#904: no Closes #N in the pull request description', at: ago(20), url: 'u4' }])
+  const pub = buildFeed('public', inp)
+  assert.deepEqual(pub.fixing, [])
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
+  assert.doesNotMatch(JSON.stringify(pub), /link-pilot|#904|Closes/)
+})
+
+test('a hand-off link to a private repo in a public repo issue stays out of the public feed', () => {
+  // The hand-off on a public repo's issue points to a private repo's compare
+  // page (readRepo would not believe it there, but the feed may not rely on that).
+  const leaky = { url: 'https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:b1?quick_pull=1&title=Example+task&body=Closes+%23901', head: 'vanoorschot-assistant:b1' }
+  const inp = waitingInput([], [conversation({ number: 7, title: 'Example task', labelled: true, labelAt: ago(30), handedOff: true, botFirstLine: handOff, compare: leaky })])
+  const f = buildFeed('owner', inp)
+  assert.equal(f.waiting[0].url, leaky.url)
+  const pub = buildFeed('public', inp)
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
+  assert.doesNotMatch(JSON.stringify(pub), /link-pilot|compare|quick_pull/)
+  assert.equal(pub.stats.waiting, 1)
 })
 
 test('an open pull request without the label is not shown', () => {
@@ -281,7 +357,7 @@ test('an answer by Sebastiaan after the label: not shown, the Secretary is queue
   const answeredAt = '2026-12-16T00:07:00.000Z'
   const inp = waitingInput([
     conversation({ number: 952, labelled: true, labelAt: '2026-12-15T23:00:00.000Z', ownerAnsweredAt: answeredAt }),
-    conversation({ kind: 'pr', number: 963, createdAt: '2026-12-15T22:00:00.000Z', closes: ['vanoorschot-dev/link-pilot#952'] })
+    conversation({ kind: 'pr', number: 963, createdAt: '2026-12-15T22:00:00.000Z', closes: ['vanoorschot-dev/link-pilot#952'], gate: gate('success') })
   ])
   // The doorbell run of the day before went stale: queued wins over stale.
   inp.agents = agentsAfter([rang(ago(60 * 12))])
@@ -304,23 +380,24 @@ test('an answer by Sebastiaan after the label: not shown, the Secretary is queue
 
 test('an issue together with its pull request is one line', () => {
   const inp = waitingInput(
-    [conversation({ number: 951, title: 'Example task', labelled: true, labelAt: ago(90) })],
-    [conversation({ kind: 'pr', number: 8, title: 'Example fix', url: 'u8', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#951'] })]
+    [conversation({ number: 951, title: 'Example task', labelled: true, labelAt: ago(90), handedOff: true })],
+    [conversation({ kind: 'pr', number: 8, title: 'Example fix', url: 'u8', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#951'], gate: gate('success') })]
   )
   const f = buildFeed('owner', inp)
   assert.equal(f.waiting.length, 1)
-  assert.equal(f.waiting[0].title, 'Review and merge HobbyHub#8 — Example fix')
-  assert.equal(f.waiting[0].meta, 'pull request ready · closes link-pilot#951')
+  assert.equal(f.waiting[0].title, 'Merge PR HobbyHub#8 — Example fix')
+  assert.equal(f.waiting[0].meta, 'review-gate green · check the verdicts on link-pilot#951 first · closes link-pilot#951')
 })
 
 test('a pull request that closes two waiting issues names both', () => {
   const f = buildFeed('owner', waitingInput([
     conversation({ number: 951, labelled: true, labelAt: ago(90) }),
     conversation({ number: 952, labelled: true, labelAt: ago(80) }),
-    conversation({ kind: 'pr', number: 908, title: 'Both', url: 'u8', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#951', 'vanoorschot-dev/link-pilot#952'] })
+    conversation({ kind: 'pr', number: 908, title: 'Both', url: 'u8', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#951', 'vanoorschot-dev/link-pilot#952'], gate: gate('success') })
   ]))
   assert.equal(f.waiting.length, 1)
-  assert.equal(f.waiting[0].meta, 'pull request ready · closes link-pilot#951, link-pilot#952')
+  // the gate reads the first closing reference: its issue has the verdicts
+  assert.equal(f.waiting[0].meta, 'review-gate green · check the verdicts on link-pilot#951 first · closes link-pilot#951, link-pilot#952')
 })
 
 test('more than five waiting items: the feed says how many are not shown', () => {

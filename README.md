@@ -34,7 +34,7 @@ All under `/api/agent-desk/`:
 
 | Source | How | Needs |
 |---|---|---|
-| GitHub | a webhook the moment something happens (only that repo is read again), plus the REST API every 10 minutes per watched repo as a safety net, with ETags (unchanged answers don't count against the limit) | a read-only fine-grained token per owner, and the webhook secret |
+| GitHub | a webhook the moment something happens (only that repo is read again), plus the REST API every 10 minutes (each watched repo, and the project board) as a safety net, with ETags (unchanged answers don't count against the limit) | a read-only fine-grained token per owner with the repository permissions Metadata, Contents, Issues, Pull requests, Actions and Commit statuses (for the `review-gate` status, in the repos of `GATE_REPOS`), and on the org's token the organization permission Projects (for the board, setting `BOARD`, default `vanoorschot-dev/1`); and the webhook secret |
 | Healthchecks.io | status and 30-day flips of each check | a read-only API key |
 | Agent VM | the exporter posts totals from Claude Code's logs; hooks, the status line and the doorbell post agent events | an Access service token |
 
@@ -57,6 +57,8 @@ See `src/config.js` for every setting and its default.
 | `GITHUB_WEBHOOK_SECRET` | The shared secret of the GitHub webhook. Without it the service refuses every delivery (503). |
 | `POLL_SECONDS` | How often GitHub and Healthchecks are read anyway; default `600` (10 minutes). |
 | `TIME_ZONE` | The time zone of clock times in the feed's texts, such as "your comment on HobbyHub#5 (01:07)"; default `Europe/Amsterdam`. An unknown zone stops the service at start with a clear message. |
+| `GATE_REPOS` | The repos, as `owner/name,…`, where the `review-gate` workflow runs; default `vanoorschot-dev/assistant`. Only there does a green `review-gate` status, set by `github-actions[bot]`, give a Merge row. Add a repo here only once its gate runs. |
+| `DEFAULT_BRANCHES` | The branch each watched repo merges into where it isn't `master`, as `owner/name:branch,…`; default `vanoorschot-dev/webserver:main`. A runbook link counts only on that branch. A pair without `:branch` stops the service at start. |
 
 ### Setting up the GitHub webhook (Sebastiaan, once)
 

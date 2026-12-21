@@ -120,8 +120,9 @@ test('a leak on the first round: the owner feed and the starting public feed', (
 const BOT = 'vanoorschot-assistant'
 const ME = 'SebastiaanvanOorschot'
 const LIVE_REPOS = ['vanoorschot-dev/assistant', 'vanoorschot-dev/webserver', 'vanoorschot-dev/link-pilot', 'vanoorschot-dev/agent-desk']
+const openLink = (repo, branch, issue) => `https://github.com/vanoorschot-dev/${repo}/compare/master...${BOT}:${repo}:${branch}?quick_pull=1&title=Example+task&body=Closes+%23${issue}`
 function liveGh(state = {}) {
-  const handOff = (repo, branch) => `READY TO MERGE: ${'a'.repeat(40)} · reviewer APPROVE · security NO BLOCKERS\nhttps://github.com/vanoorschot-dev/${repo}/compare/master...${BOT}:${repo}:${branch}?quick_pull=1`
+  const handOff = (repo, branch, issue) => `READY TO MERGE: ${'a'.repeat(40)} · reviewer APPROVE · security NO BLOCKERS\n\n**Open the pull request here:**\n${openLink(repo, branch, issue)}`
   const issue = (repo, number, title) => ({ number, state: 'open', title, html_url: `https://github.com/vanoorschot-dev/${repo}/issues/${number}`, created_at: ago(600), user: { login: ME } })
   const pull = (repo, number, title, over) => ({
     number, title, html_url: `https://github.com/vanoorschot-dev/${repo}/pull/${number}`, created_at: ago(200), updated_at: ago(20), user: { login: BOT },
@@ -131,14 +132,14 @@ function liveGh(state = {}) {
     assistant: {
       issues: [issue('assistant', 901, 'Example task')],
       labelled: [901, 902],
-      comments: { 901: [{ user: { login: BOT }, created_at: ago(300), html_url: 'c901', body: handOff('assistant', 'desk') }, { user: { login: ME }, created_at: ago(10), body: 'ok' }] },
+      comments: { 901: [{ user: { login: BOT }, created_at: ago(300), html_url: 'c901', body: handOff('assistant', 'desk', 901) }, { user: { login: ME }, created_at: ago(10), body: 'ok' }] },
       pulls: [pull('assistant', 902, 'Example review gate', { state: 'open', body: 'Closes #903' })],
       events: [{ type: 'PushEvent', payload: { size: 2, ref: 'refs/heads/b902', head: 'h902' }, actor: { login: BOT }, created_at: ago(15) }]
     },
     webserver: {
       issues: [issue('webserver', 911, 'Example route')],
       labelled: [911],
-      comments: { 911: [{ user: { login: BOT }, created_at: ago(500), html_url: 'cw', body: handOff('webserver', 'route') }] },
+      comments: { 911: [{ user: { login: BOT }, created_at: ago(500), html_url: 'cw', body: handOff('webserver', 'route', 911) }] },
       pulls: [],
       events: []
     },
@@ -169,16 +170,20 @@ function liveGh(state = {}) {
   }
   const gh = {
     getNewest: (path) => gh.get(path),
+    getAll: (path) => gh.get(path),
     get: async (path) => {
       state.calls?.push(path)
       if (state.fail && path.includes(state.fail)) throw new Error('boom')
+      if (path.startsWith('/orgs/')) return state.board(path)
       const [, owner, name, rest] = path.match(/^\/repos\/([^/]+)\/([^/?]+)(.*)$/)
+      if (/^\/issues\/\d+\/dependencies\/blocked_by/.test(rest)) return []
       const d = data[name]
       const all = [...d.issues, ...d.pulls.map((p) => ({ ...p, pull_request: {} }))]
       if (rest === '') return { private: owner === 'vanoorschot-dev' && name !== 'agent-desk' }
       if (rest.startsWith('/events')) return d.events
       if (rest.startsWith('/pulls?')) return d.pulls
-      if (rest.startsWith('/issues?state=open&labels')) return d.labelled.map((n) => all.find((i) => i.number === n))
+      if (rest.startsWith('/issues?state=open&labels=needs-sebastiaan')) return d.labelled.map((n) => all.find((i) => i.number === n))
+      if (rest.startsWith('/issues?state=all&labels=needs-install')) return []
       if (rest.startsWith('/issues?')) return all
       if (/^\/issues\/\d+\/events/.test(rest)) return [{ event: 'labeled', label: { name: 'needs-sebastiaan' }, created_at: ago(400) }]
       const comments = rest.match(/^\/issues\/(\d+)\/comments/)
@@ -192,11 +197,11 @@ function liveGh(state = {}) {
   return gh
 }
 
-function liveCollector(gh, log, repos = LIVE_REPOS) {
+function liveCollector(gh, log, repos = LIVE_REPOS, board = null) {
   const events = createEventStore()
   events.apply({ kind: 'subagent_start', session: 's1', agentType: 'worker', repo: 'vanoorschot-dev/webserver', at: ago(3), data: {} })
   events.apply({ kind: 'subagent_stop', session: 's1', agentType: 'worker', repo: 'vanoorschot-dev/webserver', at: ago(2), data: {} })
-  const config = testConfig({ repos, timeZone: 'Europe/Amsterdam' })
+  const config = testConfig({ repos, timeZone: 'Europe/Amsterdam', board, gateRepos: ['vanoorschot-dev/assistant'] })
   return createCollector({ config, gh, usage: { get: () => usageReport() }, events, log })
 }
 
@@ -208,9 +213,19 @@ test('from empty, a desk like the live one gives a public feed without private n
   assert.doesNotThrow(() => assertNoPrivateNames(pub, c.state.snapshot))
   assert.equal(c.state.lastError, null)
   assert.notEqual(pub.status.text, 'the desk is starting')
-  // The owner sees what waits and his queued answer; the public only counts.
-  // (The hand-off comments only give compare links, which stay owner-only.)
-  assert.equal(owner.waiting.length, 3)
+  // The owner sees his next steps and his queued answer; the public only counts.
+  // The hand-off's link to open the pull request is the owner's only, as she wrote it.
+  assert.deepEqual(owner.waiting.map((w) => [w.kind, w.title.split(' — ')[0]]), [
+    ['open', 'Open the pull request for webserver#911'],
+    ['answer', 'Answer assistant#902'],
+    ['answer', 'Answer link-pilot#921']
+  ])
+  assert.equal(owner.waiting[0].url, openLink('webserver', 'route', 911))
+  assert.doesNotMatch(JSON.stringify(pub), /quick_pull|compare|webserver|link-pilot/)
+  // the Secretary's pull requests without a gate are hers, in the owner feed only;
+  // agent-desk has no review gate, so its status isn't even read
+  assert.deepEqual(owner.fixing.map((f) => f.text), ['fixing PR assistant#902: head commit unknown', 'fixing PR agent-desk#10: no review-gate status yet'])
+  assert.deepEqual(pub.fixing, [])
   assert.match(owner.map.agents.find((a) => a.id === 'assistant').status, /^queued: your comment on assistant#901/)
   assert.equal(pub.stats.waiting, 3)
   assert.equal(pub.map.agents.find((a) => a.id === 'assistant').status, 'queued: an answer from Sebastiaan, starts at the next doorbell run')
@@ -224,6 +239,38 @@ test('from empty, a desk like the live one gives a public feed without private n
     'opened agent-desk#8'
   ])
   assert.equal(owner.activity.find((a) => a.text.startsWith('merged')).text, 'merged agent-desk#8 — Example change (assistant#901)')
+})
+
+test('the board gives cards to drag; when it cannot be read, none, logged once', async () => {
+  const log = logLines()
+  const state = {
+    board: (path) => {
+      if (state.boardDown) throw new Error('GitHub /orgs/vanoorschot-dev/projectsV2/1/fields answered 403')
+      if (path.includes('/fields')) return [{ id: 7, name: 'Status', data_type: 'single_select' }]
+      const card = { content_type: 'Issue', archived_at: null, updated_at: ago(30), fields: [{ id: 7, value: { name: { raw: 'Backlog' } } }] }
+      return [{ ...card, content: { number: 941, title: 'Example card', html_url: 'u941', state: 'open', repository_url: 'https://api.github.com/repos/vanoorschot-dev/link-pilot' } }]
+    }
+  }
+  const c = liveCollector(liveGh(state), log, LIVE_REPOS, { org: 'vanoorschot-dev', number: 1 })
+  const drags = () => c.state.feeds.owner.waiting.filter((w) => w.kind === 'drag').map((w) => [w.title, w.url])
+  await c.run(NOW)
+  assert.deepEqual(drags(), [['Drag link-pilot#941 to Ready — Example card', 'https://github.com/orgs/vanoorschot-dev/projects/1']])
+  assert.doesNotMatch(JSON.stringify(c.state.feeds.public), /941|Example card|projects/)
+  assert.equal(c.state.feeds.public.stats.waiting, c.state.feeds.owner.stats.waiting)
+
+  state.boardDown = true
+  await c.run(NOW)
+  await c.run(NOW)
+  assert.deepEqual(drags(), [])
+  assert.deepEqual(log.lines.filter((l) => l.includes('board')), ['agent-desk: board: GitHub /orgs/vanoorschot-dev/projectsV2/1/fields answered 403; no cards to drag until it can be read'])
+
+  // Readable again: the cards are back, and a next failure is logged again.
+  state.boardDown = false
+  await c.run(NOW)
+  assert.equal(drags().length, 1)
+  state.boardDown = true
+  await c.run(NOW)
+  assert.equal(log.lines.filter((l) => l.includes('board')).length, 2)
 })
 
 test('a story that names a private repo is skipped for the next one, logged once', async () => {

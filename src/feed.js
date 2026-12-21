@@ -6,7 +6,7 @@
 
 import { isOk } from './healthchecks.js'
 import { AGENT_ROLE_COUNT, FLOW, SUBAGENT_ROLES } from './roles.js'
-import { whatWaits } from './waiting.js'
+import { countsAsWaiting, nextSteps } from './waiting.js'
 
 export function since(iso, now) {
   if (!iso) return ''
@@ -47,24 +47,59 @@ function secretaryTile(assistant, { lastRunResult, queue }, now) {
   return { state: assistant.state, since: assistant.since, status: roleStatus(assistant, 'working', now) }
 }
 
-const WAITING_TEXTS = {
-  'open-pr': { verb: 'Open the pull request for', meta: 'the branch is ready, no pull request yet', action: 'Open PR' },
-  review: { verb: 'Review and merge', meta: 'pull request ready', action: 'Review PR' },
-  answer: { verb: 'Answer', meta: 'the agents need your answer', action: 'Answer' }
+const ref = (item) => `${item.repo.name}#${item.number}`
+
+// Where a green pull request's verdicts are: the issue of its first closing
+// reference, the one the review gate reads; without one, the pull request.
+// A green gate only says a hand-off was written, not what the verdicts say.
+function verdictsOn(pr) {
+  const key = pr.closes[0]
+  if (!key) return 'the pull request'
+  const [fullName, number] = key.split('#')
+  const name = fullName === pr.repo.fullName.toLowerCase() ? pr.repo.name : fullName.split('/').pop()
+  return `${name}#${number}`
 }
 
-// One line of "waiting on you" (owner only).
-function waitingItem(line) {
-  const texts = WAITING_TEXTS[line.action]
-  const { item } = line
-  const url = { 'open-pr': item.compare?.url, review: item.url, answer: item.botCommentUrl ?? item.url }[line.action]
-  return {
-    title: `${texts.verb} ${item.repo.name}#${item.number} — ${item.title}`,
-    meta: line.closes.length ? `${texts.meta} · closes ${line.closes.map((i) => `${i.repo.name}#${i.number}`).join(', ')}` : texts.meta,
-    at: line.at,
-    url,
-    action: texts.action
-  }
+// The row of each next step. A step without a link has no button
+// (`url` and `action` null): the desk never makes a link up itself.
+const STEPS = {
+  merge: (item) => ({
+    title: `Merge PR ${ref(item)} — ${item.title}`,
+    meta: `review-gate green · check the verdicts on ${verdictsOn(item)} first${item.draft ? ' · a draft: click Ready for review, then merge' : ''}`,
+    url: item.url,
+    action: 'Merge'
+  }),
+  open: (item) => ({
+    title: `Open the pull request for ${ref(item)} — ${item.title}`,
+    meta: item.compare.url ? 'handed off, no pull request yet' : 'handed off, but the hand-off has no link to open the pull request',
+    url: item.compare.url,
+    action: item.compare.url ? 'Open PR' : null
+  }),
+  answer: (item) => ({
+    title: `Answer ${ref(item)} — ${item.botFirstLine || item.title}`,
+    meta: item.botFirstLine ? item.title : 'the agents need your answer',
+    url: item.botCommentUrl ?? item.url,
+    action: 'Answer'
+  }),
+  install: (item) => ({
+    title: `Desktop session: install ${ref(item)} — ${item.title}`,
+    meta: item.runbook ? 'install it on the VM, then post your report' : 'no runbook step named in the hand-off',
+    url: item.runbook,
+    action: item.runbook ? 'Runbook' : null
+  }),
+  drag: (item) => ({
+    title: `Drag ${ref(item)} to Ready — ${item.title}`,
+    meta: 'top of Backlog, nothing open blocks it',
+    url: item.boardUrl,
+    action: 'Board'
+  })
+}
+
+// One row of "your next step" (owner only).
+function nextStepItem(line) {
+  const row = STEPS[line.action](line.item)
+  const closes = line.closes.length ? ` · closes ${line.closes.map(ref).join(', ')}` : ''
+  return { kind: line.action, ...row, meta: `${row.meta}${closes}`, at: line.at }
 }
 
 // Public names for Healthchecks checks; first match wins.
@@ -118,8 +153,9 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   // or a repo that hasn't loaded yet: then it is private too.
   const namesPrivate = (text) => namesPrivateRepo(text, snapshot)
 
-  // --- what waits on Sebastiaan ---------------------------------------------
-  const { lines: waitingLines, queued } = whatWaits(repos)
+  // --- Sebastiaan's next steps -------------------------------------------------
+  const { lines: waitingLines, queued, fixing: fixingLines } = nextSteps(repos, snapshot?.board)
+  const waitingFor = waitingLines.filter(countsAsWaiting)
   const queuedRefs = queued.map((q) => `${q.repo.name}#${q.number} (${clock(q.at, timeZone)})`)
   // The time of his answer is owner-only, like its text.
   const queue = queued.length
@@ -149,7 +185,7 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   const subagentsWorking = SUBAGENT_ROLES.filter((r) => role(r.id).state === 'working').length
   const working = [assistantActive, builderRunning].filter(Boolean).length + subagentsWorking
   const idleFor = (iso) => (iso ? `idle ${since(iso, now)}` : 'idle')
-  const waitingSince = waitingLines.map((l) => l.at).sort().at(-1) ?? null
+  const waitingSince = waitingFor.map((l) => l.at).sort().at(-1) ?? null
 
   let statusText = 'idle'
   if (working) {
@@ -193,7 +229,7 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     agents: [
       { id: 'pa', name: 'PA', note: 'Claude app', side: 'left', state: 'idle', since: paLast, status: idleFor(paLast), star: true },
       ...subagentTiles('left'),
-      { id: 'me', name: 'Sebastiaan', side: 'left', state: 'waiting', since: waitingSince, status: `${waitingLines.length} waiting` },
+      { id: 'me', name: 'Sebastiaan', side: 'left', state: 'waiting', since: waitingSince, status: `${waitingFor.length} waiting` },
       { id: 'assistant', name: 'Assistant', note: 'agent VM', side: 'right', ...secretaryTile(assistant, { lastRunResult: agents.lastRunResult, queue }, now), star: true },
       { id: 'builder', name: 'Builder', note: 'CI runner', side: 'right', state: builderRunning ? 'working' : 'idle', since: builderLast, status: builderRunning ? 'testing' : idleFor(builderLast) },
       ...subagentTiles('right')
@@ -237,8 +273,10 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     text: owner ? `${c.status} · last ping ${since(c.lastPing, now) || 'never'}${c.lastPing ? ' ago' : ''}` : isOk(c.status) ? 'running' : 'needs attention'
   }))
 
-  const waiting = owner ? waitingLines.slice(0, WAITING_SHOWN).map(waitingItem) : []
+  const waiting = owner ? waitingLines.slice(0, WAITING_SHOWN).map(nextStepItem) : []
   const waitingNotShown = owner ? Math.max(0, waitingLines.length - WAITING_SHOWN) : 0
+  // What the Secretary is still fixing before a pull request can be merged.
+  const fixing = owner ? fixingLines.map((f) => ({ text: `fixing PR ${ref(f.item)}: ${f.reason}`, at: f.item.createdAt, url: f.item.url })) : []
 
   // --- agent events and plan limits --------------------------------------------
   const recent = agents.recent.map((e) => ({ at: e.at, ...describeAgentEvent(e, e.repo ? (repoLabel(e.repo) ?? 'a private repo') : null) }))
@@ -257,12 +295,13 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     stats: {
       tasksDone7d: repos.reduce((n, r) => n + r.mergedPrs7d + r.closedIssues7d, 0),
       prsMerged7d: repos.reduce((n, r) => n + r.mergedPrs7d, 0),
-      waiting: waitingLines.length,
+      waiting: waitingFor.length,
       roles: AGENT_ROLE_COUNT,
       uptime30d: uptimes.length ? Math.min(...uptimes) : null
     },
     waiting,
     waitingNotShown,
+    fixing,
     map,
     activity,
     recent,

@@ -49,8 +49,9 @@ redacted in the public feed.
 | `status` | `{ state: "working" \| "idle", text }` | Pill in the header and on the card. |
 | `latest` | `{ text, at }` | Last line on the homepage card. |
 | `stats` | `{ tasksDone7d, prsMerged7d, waiting, roles, uptime30d }` | Numbers; `uptime30d` in percent, or `null` while unknown (shown as —). `roles` counts the flow without Sebastiaan: the Secretary, the subagent roles and the builder. |
-| `waiting` | `[{ title, meta, at, url, action }]` | *owner*; at most 5, longest waiting first; `[]` in the public feed. See "Waiting on you" below. |
-| `waitingNotShown` | number | *owner*: how many waiting items are past the first 5; `0` in the public feed. `stats.waiting` is the total. |
+| `waiting` | `[{ kind, title, meta, at, url, action }]` | *owner*: Sebastiaan's next steps, at most 5; `[]` in the public feed. See "Your next step" below. (The field keeps its old name, so a page that draws `title`, `meta`, `url` and `action` keeps working.) |
+| `waitingNotShown` | number | *owner*: how many next steps are past the first 5; `0` in the public feed. `stats.waiting` is not the total: it leaves out `drag` rows. |
+| `fixing` | `[{ text, at, url }]` | *owner*: the Secretary's pull requests that can't be merged yet, oldest first; `[]` in the public feed. See "Your next step" below. |
 | `map.pillar` | `{ roles, sessions, working }` | `roles` as `stats.roles`. |
 | `map.agents` | `[{ id, name, note?, side: "left" \| "right", state, since, status, star? }]` | See "Agents" below. |
 | `map.flow` | `[id]` | The agent ids of the flow row, left to right: `me`, `assistant`, the subagent roles, `builder`. A new role appears here by itself. |
@@ -99,41 +100,91 @@ sign of life; for the queued Secretary: Sebastiaan's answer, owner only), or
 `null` while unknown, e.g. right after a restart, and for the queued
 Secretary in the public feed.
 
-### Waiting on you
+### Your next step
 
-Only the label `needs-sebastiaan` makes something wait on him. An open pull
-request without it (on itself or on the issue it closes) is still with the
-agents and is not shown.
+Each row is one action with at most one button. The rows come in this
+order, and within a kind longest waiting first (`drag` keeps the board's
+order):
 
-| Situation | `title` starts with | `action` | `url` |
-|---|---|---|---|
-| The Secretary's newest comment with a compare link, and no open pull request from that branch yet | `Open the pull request for` | `Open PR` | the compare link |
-| An open pull request that isn't a draft, where the pull request or its issue has the label | `Review and merge` | `Review PR` | the pull request |
-| Anything else with the label | `Answer` | `Answer` | the bot's newest comment (the issue if there is none) |
+| `kind` | When | `title` starts with | `action` | `url` |
+|---|---|---|---|---|
+| `merge` | An open pull request by the bot or Sebastiaan, in a repo where the review gate runs, whose commit status `review-gate` on its head commit, set by `github-actions[bot]`, is `success`. `meta` says `review-gate green · check the verdicts on <repo>#<n> first`, with the issue of its first closing reference (the one the gate reads), or `the pull request` when it has none. A draft too: `meta` then also says to click Ready for review first. | `Merge PR` | `Merge` | the pull request |
+| `open` | An issue with the label whose newest bot comment is the hand-off (its first line starts with `READY TO MERGE:`), that hand-off has a compare link, and no pull request is open for it yet | `Open the pull request for` | `Open PR` | the link from the hand-off, exactly as written (see below) |
+| `answer` | Anything with the label whose newest bot comment is not the hand-off | `Answer <repo>#<n> — <first line of that comment>` (the item's title when the bot has no comment); `meta` is the item's title | `Answer` | the bot's newest comment (the item if there is none) |
+| `install` | An issue with the label `needs-install` that is closed (the merge closed it), or a pull request with that label that is merged. An open one gives no row yet: the install comes after the merge. | `Desktop session: install` | `Runbook` | the runbook step from the bot (see below) |
+| `drag` | One of the top 2 cards in the board's Backlog column whose "blocked by" issues are all closed | `Drag <repo>#<n> to Ready` | `Board` | the board |
 
-- A compare link counts only from the bot, only from its newest comment
-  that has one (also when that link is no good), and only if it starts
-  with `https://github.com/vanoorschot-dev/`, points to the same repo,
-  compares a branch of the bot (`...vanoorschot-assistant:…`) and has no
-  `.` or `..` path segments (a browser would rewrite those to another
-  address). Only the first 10 000 characters of a comment are searched.
+A row without a link has `url` and `action` `null`: no button rather than a
+link the desk made up.
+
+- **The gate decides which pull requests are shown**, not whether to merge:
+  green only says the Secretary handed off this commit, so `meta` sends
+  Sebastiaan to the verdicts first. The gate counts only in the repos where
+  it runs (setting `GATE_REPOS`, default `vanoorschot-dev/assistant`), and
+  only a status set by `github-actions[bot]`; anyone with write access can
+  set a status of that name, and such a status is treated as missing. In
+  other repos no pull request gets a `merge` row. A pull request whose
+  `review-gate` is red (`failure`, `error`), `pending` or missing is never
+  his. When it is the Secretary's (opened by the bot or Sebastiaan from a
+  branch of the bot's fork), it goes on her list, `fixing`, as
+  `fixing PR <repo>#<n>: <reason>`, where the reason is the status's
+  description, `no review-gate status yet` (also in a repo without the
+  gate), or `review-gate could not be read (…)` when GitHub doesn't show it.
+  A hand-off whose pull request is open but not green gives him no row.
+- **The link to open a pull request** is the first non-empty line below the
+  last line that says "Open the pull request here" in the hand-off (the
+  text above may quote those words), used as written, with its
+  query (`?quick_pull=1&title=…&body=Closes+%23<n>`). It counts only from
+  the bot, only if the part before `?` starts with
+  `https://github.com/vanoorschot-dev/`, points to the same repo, compares a
+  branch of the bot (`...vanoorschot-assistant:…`) and has no `.` or `..`
+  path segments (a browser would rewrite those to another address), only
+  if the query has nothing but letters, digits and `_.~%+=&-`, only the
+  keys `quick_pull`, `title` and `body`, each at most once (another key,
+  such as `labels`, would set more than the title and description), and
+  only if the first closing reference (`Closes`, `Fixes`, `Resolves` and
+  their other forms, as GitHub reads them) in the decoded `body` is this
+  issue. Otherwise the `open` row has no button. A hand-off without any
+  compare link (the pull request already exists) gives no `open` row.
+- **The runbook step** is a line `Install: <link>` in the bot's newest
+  comment that has one, read from the last 30 days of comments. The link
+  must be a file on the default branch of a watched repo of the org,
+  `https://github.com/vanoorschot-dev/<repo>/blob/<default branch>/<path>`,
+  optionally with an `#anchor`, written as a browser would keep it and
+  without a query. The default branch is `master`, or what the setting
+  `DEFAULT_BRANCHES` says (default: `main` for `webserver`). A commit, another
+  branch, a compare page or an issue doesn't count: GitHub shows a fork's
+  commits and every branch under the org's address too, and that text may
+  not be reviewed.
+- **The board** is read once per poll (the webhook doesn't bring board
+  changes). "Blocked by" comes from GitHub's issue dependencies. Draft cards
+  and pull requests on the board are never suggested. When the board can't
+  be read there are no `drag` rows, and the service logs that once until a
+  read works again.
+- Only the first 10 000 characters of a comment are searched.
 - An issue and the pull request that closes it (`Closes #12` or
   `Closes owner/repo#12` in its description, or the branch of the issue's
-  compare link) are one line; `meta` then says `closes <repo>#<number>`,
-  naming every waiting issue it closes. Only pull requests opened by the
+  compare link) are one `merge` row; `meta` then says `closes <repo>#<number>`,
+  naming every labelled issue it closes. Only pull requests opened by the
   bot or Sebastiaan (their author, not the branch they come from) are
   joined to an issue: anyone can open one on a public repo, also from a
   branch of the bot's public fork. Someone else's pull request is shown
-  only if it has the label itself, and without the label its comments and
-  reviews are not read.
+  only if it has the label itself (as `answer`), and without the label its
+  comments and reviews are not read.
 - `at` is how long it has really been waiting: since the label was set, and
-  for a pull request to review not before it was opened. The label time
-  comes from the newest page of the item's events; if it isn't there, it is
-  unknown and `at` is when the item was opened.
-- A comment or review by Sebastiaan after the label takes the item off the
-  list at once (the doorbell removes the label only at its next run); the
-  Secretary's status says it is queued. Without a known label time an item
-  is never taken off this way.
+  for a pull request to merge not before it was opened; for `install` since
+  the `needs-install` label was set; for `drag` when the card last changed
+  on the board. A label time comes from the newest page of the item's
+  events; if it isn't there, it is unknown and `at` is when the item was
+  opened.
+- A comment or review by Sebastiaan after the label takes a `merge`, `open`
+  or `answer` row off the list at once (the doorbell removes the label only
+  at its next run); the Secretary's status says it is queued. Without a
+  known label time an item is never taken off this way.
+- `stats.waiting` counts the `merge`, `open`, `answer` and `install` rows,
+  in both feeds; `drag` rows are suggestions and don't count. The `me`
+  agent's `status` (`3 waiting`) and `since` use the same rows. The public
+  feed has no rows, no `fixing` lines and no links.
 
 ### Recent
 
