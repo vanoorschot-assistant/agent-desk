@@ -50,7 +50,7 @@ redacted in the public feed.
 | `latest` | `{ text, at }` | Last line on the homepage card. |
 | `stats` | `{ tasksDone7d, prsMerged7d, waiting, roles, uptime30d }` | Numbers; `uptime30d` in percent, or `null` while unknown (shown as —). `roles` counts the flow without Sebastiaan: the Secretary, the subagent roles and the builder. |
 | `waiting` | `[{ kind, title, meta, at, url, action }]` | *owner*: Sebastiaan's next steps, at most 5; `[]` in the public feed. See "Your next step" below. (The field keeps its old name, so a page that draws `title`, `meta`, `url` and `action` keeps working.) |
-| `waitingNotShown` | number | *owner*: how many next steps are past the first 5; `0` in the public feed. `stats.waiting` is the total. |
+| `waitingNotShown` | number | *owner*: how many next steps are past the first 5; `0` in the public feed. `stats.waiting` is not the total: it leaves out `drag` rows. |
 | `fixing` | `[{ text, at, url }]` | *owner*: the Secretary's pull requests that can't be merged yet, oldest first; `[]` in the public feed. See "Your next step" below. |
 | `map.pillar` | `{ roles, sessions, working }` | `roles` as `stats.roles`. |
 | `map.agents` | `[{ id, name, note?, side: "left" \| "right", state, since, status, star? }]` | See "Agents" below. |
@@ -111,7 +111,7 @@ order):
 | `merge` | An open pull request by the bot or Sebastiaan whose commit status `review-gate` on its head commit is `success`. A draft too: `meta` then says to click Ready for review first. | `Merge PR` | `Merge` | the pull request |
 | `open` | An issue with the label whose newest bot comment is the hand-off (its first line starts with `READY TO MERGE:`), that hand-off has a compare link, and no pull request is open for it yet | `Open the pull request for` | `Open PR` | the link from the hand-off, exactly as written (see below) |
 | `answer` | Anything with the label whose newest bot comment is not the hand-off | `Answer <repo>#<n> — <first line of that comment>` (the item's title when the bot has no comment); `meta` is the item's title | `Answer` | the bot's newest comment (the item if there is none) |
-| `install` | An issue or pull request with the label `needs-install`, open or closed (the merge closes it; the install comes after) | `Desktop session: install` | `Runbook` | the runbook step from the bot (see below) |
+| `install` | An issue with the label `needs-install` that is closed (the merge closed it), or a pull request with that label that is merged. An open one gives no row yet: the install comes after the merge. | `Desktop session: install` | `Runbook` | the runbook step from the bot (see below) |
 | `drag` | One of the top 2 cards in the board's Backlog column whose "blocked by" issues are all closed | `Drag <repo>#<n> to Ready` | `Board` | the board |
 
 A row without a link has `url` and `action` `null`: no button rather than a
@@ -164,8 +164,10 @@ link the desk made up.
   or `answer` row off the list at once (the doorbell removes the label only
   at its next run); the Secretary's status says it is queued. Without a
   known label time an item is never taken off this way.
-- `stats.waiting` counts all rows, in both feeds; the public feed has no
-  rows, no `fixing` lines and no links.
+- `stats.waiting` counts the `merge`, `open`, `answer` and `install` rows,
+  in both feeds; `drag` rows are suggestions and don't count. The `me`
+  agent's `status` (`3 waiting`) and `since` use the same rows. The public
+  feed has no rows, no `fixing` lines and no links.
 
 ### Recent
 

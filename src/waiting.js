@@ -6,7 +6,8 @@
 //   open     the Secretary's hand-off has a compare link, and no pull request
 //            is open for it yet
 //   answer   anything with the label whose newest bot comment is not a hand-off
-//   install  an item with the install label
+//   install  an item with the install label whose change is in (readRepo
+//            keeps only closed issues and merged pull requests)
 //   drag     a Backlog card that nothing open blocks (readBoard picks them)
 //
 // - A hand-off whose pull request has no green gate is not his yet: the
@@ -20,6 +21,12 @@
 import { itemKey, newest } from './github.js'
 
 const ORDER = ['merge', 'open', 'answer', 'install', 'drag']
+
+// The steps that make him "waiting": work that is stuck until he acts. A
+// drag line is a suggestion from the Backlog, there nearly always, so it
+// doesn't count.
+const WAITING = new Set(['merge', 'open', 'answer', 'install'])
+export const countsAsWaiting = (line) => WAITING.has(line.action)
 
 // The open pull requests of an issue: those that say they close it, and the
 // one from the branch of its compare link. Only the bot's and Sebastiaan's

@@ -270,16 +270,28 @@ test('every kind of next step, with its button and link', () => {
     { kind: 'install', title: 'Desktop session: install link-pilot#905 — Example install', meta: 'install it on the VM, then post your report', at: ago(25), url: runbook, action: 'Runbook' },
     { kind: 'drag', title: 'Drag link-pilot#906 to Ready — Example card', meta: 'top of Backlog, nothing open blocks it', at: ago(15), url: card.boardUrl, action: 'Board' }
   ])
-  assert.equal(f.stats.waiting, 5)
-  assert.equal(agent(f, 'me').status, '5 waiting')
+  // The drag row is a suggestion: it isn't counted as waiting.
+  assert.equal(f.stats.waiting, 4)
+  assert.equal(agent(f, 'me').status, '4 waiting')
 
   // The public feed only counts: no rows, no links, no titles.
   const pub = buildFeed('public', inp)
   assert.deepEqual(pub.waiting, [])
   assert.equal(pub.waitingNotShown, 0)
-  assert.equal(pub.stats.waiting, 5)
+  assert.equal(pub.stats.waiting, 4)
   assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
   assert.doesNotMatch(JSON.stringify(pub), /link-pilot|compare|quick_pull|Make a PR|runbook|projects\/1|Example card/)
+})
+
+test('only Backlog cards to drag: shown, but nothing counts as waiting', () => {
+  const inp = waitingInput([])
+  inp.snapshot.board = [card, { ...card, number: 907, at: ago(5) }]
+  const f = buildFeed('owner', inp)
+  assert.deepEqual(f.waiting.map((w) => w.kind), ['drag', 'drag'])
+  assert.equal(f.stats.waiting, 0)
+  assert.equal(agent(f, 'me').status, '0 waiting')
+  assert.equal(agent(f, 'me').since, null)
+  assert.equal(buildFeed('public', inp).stats.waiting, 0)
 })
 
 test('no link in the hand-off or no runbook step: the row has no button', () => {

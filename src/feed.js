@@ -6,7 +6,7 @@
 
 import { isOk } from './healthchecks.js'
 import { AGENT_ROLE_COUNT, FLOW, SUBAGENT_ROLES } from './roles.js'
-import { nextSteps } from './waiting.js'
+import { countsAsWaiting, nextSteps } from './waiting.js'
 
 export function since(iso, now) {
   if (!iso) return ''
@@ -144,6 +144,7 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
 
   // --- Sebastiaan's next steps -------------------------------------------------
   const { lines: waitingLines, queued, fixing: fixingLines } = nextSteps(repos, snapshot?.board)
+  const waitingFor = waitingLines.filter(countsAsWaiting)
   const queuedRefs = queued.map((q) => `${q.repo.name}#${q.number} (${clock(q.at, timeZone)})`)
   // The time of his answer is owner-only, like its text.
   const queue = queued.length
@@ -173,7 +174,7 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   const subagentsWorking = SUBAGENT_ROLES.filter((r) => role(r.id).state === 'working').length
   const working = [assistantActive, builderRunning].filter(Boolean).length + subagentsWorking
   const idleFor = (iso) => (iso ? `idle ${since(iso, now)}` : 'idle')
-  const waitingSince = waitingLines.map((l) => l.at).sort().at(-1) ?? null
+  const waitingSince = waitingFor.map((l) => l.at).sort().at(-1) ?? null
 
   let statusText = 'idle'
   if (working) {
@@ -217,7 +218,7 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     agents: [
       { id: 'pa', name: 'PA', note: 'Claude app', side: 'left', state: 'idle', since: paLast, status: idleFor(paLast), star: true },
       ...subagentTiles('left'),
-      { id: 'me', name: 'Sebastiaan', side: 'left', state: 'waiting', since: waitingSince, status: `${waitingLines.length} waiting` },
+      { id: 'me', name: 'Sebastiaan', side: 'left', state: 'waiting', since: waitingSince, status: `${waitingFor.length} waiting` },
       { id: 'assistant', name: 'Assistant', note: 'agent VM', side: 'right', ...secretaryTile(assistant, { lastRunResult: agents.lastRunResult, queue }, now), star: true },
       { id: 'builder', name: 'Builder', note: 'CI runner', side: 'right', state: builderRunning ? 'working' : 'idle', since: builderLast, status: builderRunning ? 'testing' : idleFor(builderLast) },
       ...subagentTiles('right')
@@ -283,7 +284,7 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     stats: {
       tasksDone7d: repos.reduce((n, r) => n + r.mergedPrs7d + r.closedIssues7d, 0),
       prsMerged7d: repos.reduce((n, r) => n + r.mergedPrs7d, 0),
-      waiting: waitingLines.length,
+      waiting: waitingFor.length,
       roles: AGENT_ROLE_COUNT,
       uptime30d: uptimes.length ? Math.min(...uptimes) : null
     },
