@@ -7,9 +7,11 @@ Healthchecks.io and a usage report from the agent VM.
 There are two feeds from one service:
 
 - **Public** — for everyone on `sebaslive.xyz`. Private repo names, task
-  text and server details are replaced before anything leaves the server,
-  and a final check refuses to serve a public feed that still names a
-  private repo.
+  text and server details are replaced before anything leaves the server.
+  Titles are shown only when the bot or I wrote them; anyone else's is
+  `an issue from someone else` or `a pull request from someone else`. One
+  item that would still name a private repo is left out (and logged), and
+  a final check refuses to serve a public feed that still names one.
 - **Full** — only for me, on `ops.sebaslive.xyz` behind Cloudflare Access.
   The service checks Access's signed token itself (signature, audience,
   issuer, expiry, email), so a copied header doesn't work.
@@ -44,7 +46,9 @@ open streams at once.
 Roles come from who did something: the bot `vanoorschot-assistant` is the
 assistant (its reviews are the reviewer), commits with the PA's author email
 are the PA, pull requests from the bot's fork are the assistant's, the rest
-by me is me, and `github-actions[bot]` is the builder.
+by me is me, and `github-actions[bot]` is the builder. The fork and the PA's
+email count only for a pull request the bot or I opened: anyone can open one
+from the bot's public fork, or write commits with that email.
 
 ## Settings
 

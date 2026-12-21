@@ -6,7 +6,7 @@
 import { readBoard } from './board.js'
 import { readRepo, readThread } from './github.js'
 import { readHealth } from './healthchecks.js'
-import { assertNoPrivateNames, buildFeed, namesPrivateRepo, startingFeed } from './feed.js'
+import { assertNoPrivateNames, buildFeed, knownRepos, namesPrivateRepo, startingFeed } from './feed.js'
 
 // How many of the newest merged pull requests are tried as the story.
 const STORY_TRIES = 5
@@ -16,6 +16,14 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
   const repoCache = new Map() // fullName -> last good readRepo result
   const threadCache = new Map() // "repo#number@merged_at" -> { thread, logged: its skip was logged }
   let boardFailing = false
+  let leftOutLogged = new Set() // the public items left out at the last rebuild
+
+  // Logs each public item that is left out once, not at every rebuild; one
+  // that comes back after it was gone is logged again.
+  function logLeftOut(keys) {
+    for (const key of keys) if (!leftOutLogged.has(key)) log.warn(`agent-desk: public feed: ${key} names a private repo; left out`)
+    leftOutLogged = keys
+  }
 
   // The Backlog cards to drag to Ready, or null. When the board can't be
   // read there are none, rather than old ones that may be in Ready by now;
@@ -44,9 +52,10 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
 
   async function snapshotFromCache() {
     const repos = config.repos.map((r) => repoCache.get(r)).filter(Boolean)
-    // Watched repos that never loaded: their privacy is unknown, so the
-    // leak check counts them as private.
-    const unloaded = config.repos.filter((r) => !repoCache.has(r))
+    // Every repo the settings name. One that isn't loaded as public (it
+    // never loaded, or isn't watched) has an unknown privacy, so the leak
+    // check counts it as private.
+    const known = knownRepos(config)
 
     // The most recently merged pull request becomes the "one task" story,
     // unless a public repo's story names a private repo (its title, or a
@@ -54,7 +63,7 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
     // repo's story is shown hidden, so it never leaks. Checked against the
     // repos of this round each time: a private repo that failed to load
     // before may have loaded now.
-    const names = (t) => !t.repo.private && namesPrivateRepo(JSON.stringify(t), { repos, unloaded })
+    const names = (t) => !t.repo.private && namesPrivateRepo(JSON.stringify(t), { repos, known })
     const previous = state.snapshot?.thread && !names(state.snapshot.thread) ? state.snapshot.thread : null
     const candidates = repos
       .flatMap((r) => r.recentMerged.map((pr) => ({ r, pr, key: `${r.repo.fullName}#${pr.number}@${pr.merged_at}` })))
@@ -83,7 +92,7 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
       thread = cached.thread
       break
     }
-    return { repos, unloaded, thread, board: state.board }
+    return { repos, known, thread, board: state.board }
   }
 
   async function run(now = Date.now()) {
@@ -123,7 +132,9 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
   function rebuild(now = Date.now()) {
     const input = { snapshot: state.snapshot, usage: usage.get(), health: state.health, agents: events.view(now), timeZone: config.timeZone, now }
     const owner = buildFeed('owner', input)
-    const pub = buildFeed('public', input)
+    const leftOut = new Set()
+    const pub = buildFeed('public', { ...input, onLeftOut: (key) => leftOut.add(key) })
+    logLeftOut(leftOut)
     try {
       assertNoPrivateNames(pub, state.snapshot)
       state.feeds = { owner, public: pub }

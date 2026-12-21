@@ -34,7 +34,7 @@ function input(over = {}) {
     mergedPrs7d: 1,
     paLastAt: ago(20),
     activity: [{ at: ago(20), role: 'pa', who: 'PA', text: 'opened HobbyHub#2 — Agent desk', publicText: 'opened HobbyHub#2 — Agent desk', private: false }],
-    openTasks: [{ kind: 'pr', number: 3, title: 'Draft', url: 'u3', by: 'SebastiaanvanOorschot', updatedAt: ago(30), draft: true }]
+    openTasks: [{ kind: 'pr', number: 3, title: 'Draft', url: 'u3', by: 'SebastiaanvanOorschot', fromTeam: true, updatedAt: ago(30), draft: true }]
   })
   return {
     snapshot: {
@@ -111,8 +111,8 @@ test('a public repo text that names a private repo is shown without it', () => {
       { at: ago(4), role: 'pa', who: 'PA', text: 'opened HobbyHub#2 — Agent desk', publicText: 'opened HobbyHub#2 — Agent desk', publicPlain: 'opened HobbyHub#2', private: false }
     ],
     openTasks: [
-      { kind: 'pr', number: 4, title: 'Fix link-pilot', url: 'u4', by: 'vanoorschot-assistant', updatedAt: ago(2), draft: false },
-      { kind: 'issue', number: 6, title: 'Dark mode', url: 'u6', by: 'SebastiaanvanOorschot', updatedAt: ago(5), draft: false }
+      { kind: 'pr', number: 4, title: 'Fix link-pilot', url: 'u4', by: 'vanoorschot-assistant', fromTeam: true, updatedAt: ago(2), draft: false },
+      { kind: 'issue', number: 6, title: 'Dark mode', url: 'u6', by: 'SebastiaanvanOorschot', fromTeam: true, updatedAt: ago(5), draft: false }
     ]
   })
   const snapshot = { repos: [pubRepo, repoResult({ fullName: 'vanoorschot-dev/link-pilot', private: true })], thread: null }
@@ -123,6 +123,90 @@ test('a public repo text that names a private repo is shown without it', () => {
   const owner = buildFeed('owner', { snapshot, usage: null, health: null, now: NOW })
   assert.equal(owner.activity[0].text, 'merged HobbyHub#4 — Link the link-pilot page')
   assert.equal(owner.map.groups[0].repos[0].tasks[0].text, 'Fix link-pilot')
+})
+
+// An open task on the map as readRepo gives it.
+const task = (kind, number, title, author) => ({ kind, number, title, url: `u${number}`, by: author, fromTeam: ['SebastiaanvanOorschot', 'vanoorschot-assistant'].includes(author), updatedAt: ago(number), draft: false })
+
+test("someone else's titles are generic in the public feed; ours are shown", () => {
+  const pubRepo = repoResult({
+    fullName: 'SebastiaanvanOorschot/HobbyHub',
+    private: false,
+    openTasks: [task('issue', 1, 'Fix webserver#901', 'stranger'), task('pr', 2, 'A plain title', 'stranger')]
+  })
+  const ours = repoResult({
+    fullName: 'vanoorschot-dev/agent-desk',
+    private: false,
+    openTasks: [task('pr', 3, 'From the bot', 'vanoorschot-assistant'), task('issue', 4, 'From Sebastiaan', 'SebastiaanvanOorschot')]
+  })
+  // webserver didn't load this round: the settings still know it
+  const snapshot = { repos: [pubRepo, ours], known: ['vanoorschot-dev/webserver'], thread: null }
+  const pub = buildFeed('public', { snapshot, usage: null, health: null, now: NOW })
+  assert.deepEqual(pub.map.groups[0].repos.map((r) => r.tasks.map((t) => t.text)), [
+    ['an issue from someone else', 'a pull request from someone else'],
+    ['From the bot', 'From Sebastiaan']
+  ])
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, snapshot))
+  assert.doesNotMatch(JSON.stringify(pub), /webserver|A plain title/)
+  const owner = buildFeed('owner', { snapshot, usage: null, health: null, now: NOW })
+  assert.deepEqual(owner.map.groups[0].repos[0].tasks.map((t) => t.text), ['Fix webserver#901', 'A plain title'])
+})
+
+test("the story of someone else's pull request: its title and words are generic in public", () => {
+  const repo = repoResult({ fullName: 'SebastiaanvanOorschot/HobbyHub', private: false })
+  const thread = {
+    repo: repo.repo,
+    number: 6,
+    title: 'A stranger title',
+    fromTeam: false,
+    url: 'u6',
+    messages: [
+      // the builder has a role, but its words aren't the bot's or Sebastiaan's
+      { at: ago(30), role: 'builder', fromTeam: false, text: 'A workflow comment', generic: 'Comments.' },
+      { at: ago(20), role: 'me', fromTeam: true, text: 'Looks good', generic: 'Comments.' },
+      { at: ago(10), role: 'me', fromTeam: true, text: 'Merged.', generic: 'Merges. Nothing ships without this step.' }
+    ]
+  }
+  const input = { snapshot: { repos: [repo], thread }, usage: null, health: null, now: NOW }
+  const pub = buildFeed('public', input)
+  assert.equal(pub.thread.title, 'HobbyHub#6 · a pull request from someone else')
+  assert.equal(pub.thread.url, 'u6')
+  assert.deepEqual(pub.thread.messages.map((m) => m.text), ['Comments.', 'Looks good', 'Merged.'])
+  const owner = buildFeed('owner', input)
+  assert.equal(owner.thread.title, 'HobbyHub#6 · A stranger title')
+  assert.equal(owner.thread.messages[0].text, 'A workflow comment')
+})
+
+test('a public item that would still name a private repo is left out, not the whole feed', () => {
+  const leftOut = []
+  const pubRepo = repoResult({
+    fullName: 'SebastiaanvanOorschot/HobbyHub',
+    private: false,
+    activity: [
+      { id: 'e2', at: ago(2), role: 'me', who: 'Sebastiaan', text: 'x', publicText: 'pushed to link-pilot', publicPlain: 'pushed to link-pilot', repo: 'SebastiaanvanOorschot/HobbyHub', private: false },
+      { at: ago(3), role: 'me', who: 'Sebastiaan', text: 'closed HobbyHub#5', publicText: 'closed HobbyHub#5', publicPlain: 'closed HobbyHub#5', repo: 'SebastiaanvanOorschot/HobbyHub', private: false }
+    ]
+  })
+  const thread = { repo: pubRepo.repo, number: 4, title: 'Link link-pilot', fromTeam: true, url: 'u4', messages: [] }
+  const snapshot = { repos: [pubRepo, repoResult({ fullName: 'vanoorschot-dev/link-pilot', private: true })], thread }
+  const pub = buildFeed('public', { snapshot, usage: null, health: null, now: NOW, onLeftOut: (key) => leftOut.push(key) })
+  assert.deepEqual(pub.activity.map((a) => a.text), ['closed HobbyHub#5'])
+  assert.equal(pub.latest.text, 'closed HobbyHub#5')
+  assert.equal(pub.thread.title, 'no finished task yet this week')
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, snapshot))
+  assert.deepEqual(leftOut, ['activity SebastiaanvanOorschot/HobbyHub event e2', 'story SebastiaanvanOorschot/HobbyHub#4'])
+  // the owner feed keeps everything
+  assert.equal(buildFeed('owner', { snapshot, usage: null, health: null, now: NOW }).activity.length, 2)
+})
+
+test('a public repo whose own name names a private repo is shown as private', () => {
+  const agents = agentsAfter([{ kind: 'subagent_start', agentType: 'worker', at: ago(2), repo: 'SebastiaanvanOorschot/link-pilot-docs' }])
+  const docs = repoResult({ fullName: 'SebastiaanvanOorschot/link-pilot-docs', private: false, openTasks: [task('issue', 1, 'Docs', 'SebastiaanvanOorschot')] })
+  const snapshot = { repos: [docs, repoResult({ fullName: 'vanoorschot-dev/link-pilot', private: true })], thread: null }
+  const pub = buildFeed('public', { snapshot, usage: null, health: null, agents, now: NOW })
+  assert.deepEqual(pub.map.groups[0].repos, [{ name: 'private repo', agent: 'pa', tasks: [{ text: 'private task', status: 'open', state: 'idle' }] }])
+  assert.equal(pub.recent[0].text, 'started working in a private repo')
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, snapshot))
 })
 
 test('the starting feed has no repo data and passes the leak check', () => {

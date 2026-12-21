@@ -66,13 +66,26 @@ export function roleOf(login, config, { paCommit = false, review = false } = {})
   return null // someone else: not shown
 }
 
+// Whether a login is the bot's or Sebastiaan's (the PA pushes as him): only
+// their own words reach the public feed. Anyone can open an issue or a pull
+// request on a public repo.
+export const isTeam = (login, config) => sameLogin(login, config.assistantLogin) || sameLogin(login, config.ownerLogin)
+
 // Who wrote a pull request. Work from the assistant comes from its fork; work
 // from the PA is pushed as Sebastiaan, but its commits carry the PA's email.
+// Both count only for a pull request the bot or Sebastiaan opened: anyone can
+// open one from a branch of the bot's public fork, or with commits that carry
+// the PA's email.
 export function authorRole(pr, by, config, paShas) {
+  const author = by ?? pr.author
+  if (!isTeam(author, config)) return roleOf(author, config)
   if (pr.headOwner && pr.headOwner.toLowerCase() === config.assistantLogin.toLowerCase()) return 'assistant'
   if (pr.byPa || (pr.headSha && paShas.has(pr.headSha))) return roleOf(config.ownerLogin, config, { paCommit: true })
-  return roleOf(by ?? pr.author, config)
+  return roleOf(author, config)
 }
+
+// What the public feed shows instead of a title someone else wrote.
+export const FROM_OTHERS = { issue: 'an issue from someone else', pr: 'a pull request from someone else' }
 
 const WHO = { me: 'Sebastiaan', pa: 'PA', assistant: 'assistant', reviewer: 'reviewer', builder: 'builder' }
 
@@ -113,10 +126,12 @@ export function describeEvent(ev, repo, config, paShas, prs = new Map(), issueTi
       // The payload keeps the title from when the event happened; the list has
       // the current one, so a renamed title (e.g. one that named a private
       // repo) doesn't come back. For a PR the list lacks, only the owner's
-      // line falls back to the payload's title.
+      // line falls back to the payload's title. Someone else's title, also
+      // of a PR Sebastiaan merged, is never public.
       const ref = `${repo.name}#${number}`
       const withTitle = (verb, title) => (title ? `${verb} ${ref} — ${title}` : `${verb} ${ref}`)
-      const lineFor = (verb, generic) => show(withTitle(verb, known.title ?? pr.title), generic, withTitle(verb, known.title), withTitle(verb))
+      const publicTitle = known.title && (isTeam(known.author, config) ? known.title : FROM_OTHERS.pr)
+      const lineFor = (verb, generic) => show(withTitle(verb, known.title ?? pr.title), generic, withTitle(verb, publicTitle), withTitle(verb))
       if (p.action === 'opened') {
         role = authorRole(known, by, config, paShas)
         line = lineFor('opened', 'opened a PR')
@@ -145,9 +160,11 @@ export function describeEvent(ev, repo, config, paShas, prs = new Map(), issueTi
         // The payload keeps the title from when the issue was opened; a renamed
         // title may still name a private repo. The public line only shows the
         // list's current title; the owner's line may fall back to the payload's.
+        // The one who opened it wrote the title.
         const current = issueTitles.get(issue.number)
         const withTitle = (title) => (title ? `created ${ref} — ${title}` : `created ${ref}`)
-        line = show(withTitle(current ?? issue.title), 'created a task', withTitle(current), withTitle())
+        const publicTitle = current && (isTeam(by, config) ? current : FROM_OTHERS.issue)
+        line = show(withTitle(current ?? issue.title), 'created a task', withTitle(publicTitle), withTitle())
       } else if (p.action === 'closed') line = show(`closed ${ref}`, 'closed a task')
       else return null
       break
@@ -162,7 +179,8 @@ export function describeEvent(ev, repo, config, paShas, prs = new Map(), issueTi
       return null
   }
   if (!role) return null
-  return { at: ev.created_at, role, who: WHO[role], repo: repo.fullName, private: repo.private, ...line }
+  // `id` is GitHub's own for the event: it tells two lines of the same second apart.
+  return { id: ev.id, at: ev.created_at, role, who: WHO[role], repo: repo.fullName, private: repo.private, ...line }
 }
 
 // Comments are read this far back: far enough for a hand-off, and the day
@@ -395,7 +413,7 @@ function pullItem(pr, issue, repo, config) {
   // Only the bot's and Sebastiaan's pull requests are joined to an issue:
   // anyone can open one on a public repo that says "Closes #12", also from
   // a branch of the bot's public fork, so the author decides, not the head.
-  const fromTeam = sameLogin(author, config.assistantLogin) || sameLogin(author, config.ownerLogin)
+  const fromTeam = isTeam(author, config)
   return {
     kind: 'pr',
     number: from.number,
@@ -512,11 +530,12 @@ export async function readRepo(gh, fullName, config, now = Date.now()) {
 
   const openPulls = pulls.filter((pr) => pr.state === 'open')
 
+  // `fromTeam`: whether the bot or Sebastiaan wrote the title; `by` is who
+  // works on it (the bot for their pull request from its fork).
+  const task = (kind, item, by) => ({ kind, number: item.number, title: item.title, url: item.html_url, by, fromTeam: isTeam(item.user?.login, config), updatedAt: item.updated_at, draft: Boolean(item.draft) })
   const openTasks = [
-    ...openPulls.map((pr) => ({ kind: 'pr', number: pr.number, title: pr.title, url: pr.html_url, by: authorRole(prs.get(pr.number), pr.user?.login, config, paShas) === 'assistant' ? config.assistantLogin : pr.user?.login, updatedAt: pr.updated_at, draft: Boolean(pr.draft) })),
-    ...realIssues
-      .filter((i) => i.state === 'open')
-      .map((i) => ({ kind: 'issue', number: i.number, title: i.title, url: i.html_url, by: i.user?.login, updatedAt: i.updated_at, draft: false }))
+    ...openPulls.map((pr) => task('pr', pr, authorRole(prs.get(pr.number), pr.user?.login, config, paShas) === 'assistant' ? config.assistantLogin : pr.user?.login)),
+    ...realIssues.filter((i) => i.state === 'open').map((i) => task('issue', i, i.user?.login))
   ].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
   const [conversations, installs] = await Promise.all([
     readConversations(gh, base, owner, repo, openPulls, config, now),
@@ -554,22 +573,26 @@ export async function readThread(gh, repo, pr, config, paShas) {
     gh.get(`${base}/issues/${pr.number}/comments?per_page=30`, repo.owner)
   ])
 
-  const openedBy = authorRole({ headOwner: pr.head?.repo?.owner?.login, headSha: pr.head?.sha }, pr.user?.login, config, paShas)
+  const author = pr.user?.login
+  const openedBy = authorRole({ headOwner: pr.head?.repo?.owner?.login, headSha: pr.head?.sha }, author, config, paShas)
+  const mergedBy = pr.merged_by?.login ?? config.ownerLogin
+  // `fromTeam`: whether the bot or Sebastiaan wrote the text; a message's
+  // own text is public only then, as is the title.
   const messages = [
-    { at: pr.created_at, role: openedBy, text: cutTo(`Opened: ${pr.title}`, LINE_LENGTH), generic: 'Opens a pull request.' },
+    { at: pr.created_at, role: openedBy, fromTeam: isTeam(author, config), text: cutTo(`Opened: ${pr.title}`, LINE_LENGTH), generic: 'Opens a pull request.' },
     ...reviews
       .filter((r) => r.submitted_at)
       .map((r) => {
         const state = String(r.state).toLowerCase()
         const generic = state === 'approved' ? 'Approves.' : state === 'changes_requested' ? 'Asks for changes.' : 'Reviews the change.'
-        return { at: r.submitted_at, role: roleOf(r.user?.login, config, { review: true }), text: cutTo(firstLine(r.body) || generic, LINE_LENGTH), generic }
+        return { at: r.submitted_at, role: roleOf(r.user?.login, config, { review: true }), fromTeam: isTeam(r.user?.login, config), text: cutTo(firstLine(r.body) || generic, LINE_LENGTH), generic }
       }),
-    ...comments.map((c) => ({ at: c.created_at, role: roleOf(c.user?.login, config), text: cutTo(firstLine(c.body), LINE_LENGTH), generic: 'Comments.' })),
-    { at: pr.merged_at, role: roleOf(pr.merged_by?.login ?? config.ownerLogin, config), text: 'Merged.', generic: 'Merges. Nothing ships without this step.' }
+    ...comments.map((c) => ({ at: c.created_at, role: roleOf(c.user?.login, config), fromTeam: isTeam(c.user?.login, config), text: cutTo(firstLine(c.body), LINE_LENGTH), generic: 'Comments.' })),
+    { at: pr.merged_at, role: roleOf(mergedBy, config), fromTeam: isTeam(mergedBy, config), text: 'Merged.', generic: 'Merges. Nothing ships without this step.' }
   ]
     .filter((m) => m.role && m.at)
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
     .slice(-8)
 
-  return { repo, number: pr.number, title: pr.title, url: pr.html_url, messages }
+  return { repo, number: pr.number, title: pr.title, fromTeam: isTeam(author, config), url: pr.html_url, messages }
 }
