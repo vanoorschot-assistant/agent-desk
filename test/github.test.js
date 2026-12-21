@@ -10,6 +10,8 @@ const cfg = testConfig({ githubTokens: { 'vanoorschot-dev': 'tok-org' } })
 const BOT = cfg.assistantLogin
 const priv = { fullName: 'vanoorschot-dev/link-pilot', owner: 'vanoorschot-dev', name: 'link-pilot', private: true }
 const pub = { fullName: 'SebastiaanvanOorschot/HobbyHub', owner: 'SebastiaanvanOorschot', name: 'HobbyHub', private: false }
+// The issue a steps block's hand-off is on.
+const ON_905 = { repo: priv, number: 905 }
 
 test('roles', () => {
   assert.equal(roleOf('vanoorschot-assistant', cfg), 'assistant')
@@ -494,7 +496,7 @@ test('long runs of empty lines or spaces do not make the hand-off search slow', 
     const body = `Open the pull request here${filler.repeat(5000)}Install:${filler.repeat(5000)}x`
     assert.equal(runbookIn(body, cfg), null)
     assert.equal(openLinkIn(body, repo, BOT, 905), null)
-    assert.equal(stepsIn(`Your steps:\n1. a${filler.repeat(5000)}`, cfg)?.[0].url ?? null, null)
+    assert.equal(stepsIn(`Your steps:\n1. a${filler.repeat(5000)}`, cfg, ON_905)?.[0].url ?? null, null)
   }
   assert.ok(performance.now() - start < 100)
 })
@@ -505,25 +507,25 @@ const PAGE_STEP = 'https://github.com/vanoorschot-dev/link-pilot/blob/master/doc
 const withSteps = (...steps) => `${READY}\n\n**What changed:** an example.\n\nYour steps:\n${steps.map((s, i) => `${i + 1}. ${s}`).join('\n')}\n\nMore text.`
 
 test('the steps block: numbered lines below "Your steps:", each with its words and link', () => {
-  assert.deepEqual(stepsIn(withSteps(`Look at the page first: ${PAGE_STEP}`, `Merge HobbyHub#913: ${PR_STEP}`, `Open the pull request here: ${goodLink}`), cfg), [
+  assert.deepEqual(stepsIn(withSteps(`Look at the page first: ${PAGE_STEP}`, `Merge HobbyHub#913: ${PR_STEP}`, `Open the pull request here: ${goodLink}`), cfg, ON_905), [
     { text: 'Look at the page first', url: PAGE_STEP },
     { text: 'Merge HobbyHub#913', url: PR_STEP },
     { text: 'Open the pull request here', url: goodLink }
   ])
   // "\r\n" line ends, a link in angle brackets, no link at all
-  assert.deepEqual(stepsIn(`Your steps:\r\n1. Merge it: <${PR_STEP}>\r\n2. Tell nobody\r\n`, cfg), [
+  assert.deepEqual(stepsIn(`Your steps:\r\n1. Merge it: <${PR_STEP}>\r\n2. Tell nobody\r\n`, cfg, ON_905), [
     { text: 'Merge it', url: PR_STEP },
     { text: 'Tell nobody', url: null }
   ])
   // the block ends at the first line that isn't the next number
-  assert.deepEqual(stepsIn(`Your steps:\n1. One: ${PR_STEP}\n3. Three: ${PR_STEP}\n2. Two: ${PR_STEP}`, cfg).length, 1)
-  assert.deepEqual(stepsIn(`Your steps:\n\n1. One: ${PR_STEP}`, cfg), null)
+  assert.deepEqual(stepsIn(`Your steps:\n1. One: ${PR_STEP}\n3. Three: ${PR_STEP}\n2. Two: ${PR_STEP}`, cfg, ON_905).length, 1)
+  assert.deepEqual(stepsIn(`Your steps:\n\n1. One: ${PR_STEP}`, cfg, ON_905), null)
   // the heading must be the whole line; the last one counts
-  assert.equal(stepsIn(`**Your steps:**\n1. One: ${PR_STEP}`, cfg), null)
-  assert.equal(stepsIn(`Your steps: below\n1. One: ${PR_STEP}`, cfg), null)
-  assert.deepEqual(stepsIn(`Your steps:\n1. Quoted: ${PAGE_STEP}\n\nYour steps:\n1. Real: ${PR_STEP}`, cfg), [{ text: 'Real', url: PR_STEP }])
-  assert.equal(stepsIn(READY, cfg), null)
-  assert.equal(stepsIn(null, cfg), null)
+  assert.equal(stepsIn(`**Your steps:**\n1. One: ${PR_STEP}`, cfg, ON_905), null)
+  assert.equal(stepsIn(`Your steps: below\n1. One: ${PR_STEP}`, cfg, ON_905), null)
+  assert.deepEqual(stepsIn(`Your steps:\n1. Quoted: ${PAGE_STEP}\n\nYour steps:\n1. Real: ${PR_STEP}`, cfg, ON_905), [{ text: 'Real', url: PR_STEP }])
+  assert.equal(stepsIn(READY, cfg, ON_905), null)
+  assert.equal(stepsIn(null, cfg, ON_905), null)
 })
 
 test('a step link becomes a button only on github.com under the org or his own account', () => {
@@ -535,7 +537,7 @@ test('a step link becomes a button only on github.com under the org or his own a
     'https://github.com/orgs/vanoorschot-dev/projects/1',
     goodLink
   ]
-  for (const link of ok) assert.equal(stepLink(link, cfg), link, link)
+  for (const link of ok) assert.equal(stepLink(link, cfg, ON_905), link, link)
   const rejected = [
     'https://github.com/orgs/stranger/projects/1',
     'http://github.com/vanoorschot-dev/link-pilot/pull/905',
@@ -557,11 +559,29 @@ test('a step link becomes a button only on github.com under the org or his own a
     'https://github.com/SebastiaanvanOorschot/HobbyHub/compare/master...vanoorschot-assistant:HobbyHub:b1',
     'not a link'
   ]
-  for (const link of rejected) assert.equal(stepLink(link, cfg), null, link)
+  for (const link of rejected) assert.equal(stepLink(link, cfg, ON_905), null, link)
   // a compare page of the org's repos, also another repo than the hand-off's
-  assert.equal(stepLink('https://github.com/vanoorschot-dev/agent-desk/compare/master...vanoorschot-assistant:agent-desk:b2', cfg), 'https://github.com/vanoorschot-dev/agent-desk/compare/master...vanoorschot-assistant:agent-desk:b2')
+  assert.equal(stepLink('https://github.com/vanoorschot-dev/agent-desk/compare/master...vanoorschot-assistant:agent-desk:b2', cfg, ON_905), 'https://github.com/vanoorschot-dev/agent-desk/compare/master...vanoorschot-assistant:agent-desk:b2')
   // an unsafe link: the step keeps its words, without a button
-  assert.deepEqual(stepsIn('Your steps:\n1. Have a look: https://evil.test/x', cfg), [{ text: 'Have a look', url: null }])
+  assert.deepEqual(stepsIn('Your steps:\n1. Have a look: https://evil.test/x', cfg, ON_905), [{ text: 'Have a look', url: null }])
+})
+
+test('a compare step closes only what the open row would: this issue in its own repo, nothing elsewhere', () => {
+  const own = goodLink.split('?')[0]
+  const other = 'https://github.com/vanoorschot-dev/agent-desk/compare/master...vanoorschot-assistant:agent-desk:b2'
+  // the hand-off's own link in its own repo: a button
+  assert.equal(stepLink(goodLink, cfg, ON_905), goodLink)
+  // its own repo, but closing another issue, or nothing, or only for GitHub
+  for (const query of ['?quick_pull=1&body=Closes+%23999', '?quick_pull=1&title=Example+task', '', '?quick_pull=1&body=Closes%3A+%23905%0ACloses+%23999']) {
+    assert.equal(stepLink(`${own}${query}`, cfg, ON_905), null, query)
+  }
+  // another repo: no closing reference at all, by GitHub's reading or the gate's
+  assert.equal(stepLink(`${other}?quick_pull=1&title=Example+task&body=Example+change`, cfg, ON_905), `${other}?quick_pull=1&title=Example+task&body=Example+change`)
+  for (const body of ['Closes+%23905', 'Fixes+%23901', 'Closes%3A+%23905', 'Closes:+%23905', 'resolves+vanoorschot-dev%2Flink-pilot%23905', 'See+it.%0ACloses+https%3A%2F%2Fgithub.com%2Fvanoorschot-dev%2Flink-pilot%2Fissues%2F905']) {
+    assert.equal(stepLink(`${other}?quick_pull=1&body=${body}`, cfg, ON_905), null, body)
+  }
+  // in a steps block: the words stay, without a button
+  assert.deepEqual(stepsIn(`Your steps:\n1. Open it: ${own}?quick_pull=1&body=Closes+%23999`, cfg, ON_905), [{ text: 'Open it', url: null }])
 })
 
 // readOneIssue's issue #905 handed off with these steps, and GitHub's

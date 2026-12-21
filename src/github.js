@@ -306,9 +306,10 @@ const STEP_LINE = /^(\d+)\.[ \t](.*)$/
 // Where a step's link may point: the org's repos and Sebastiaan's own.
 const stepOwners = (config) => [COMPARE_OWNER, config.ownerLogin]
 
-// The steps of a hand-off as `[{ text, url }]`, or null without a block. A
-// step's `url` is null when its link is missing or doesn't pass stepLink.
-export function stepsIn(body, config) {
+// The steps of the hand-off on `issue` (`{ repo, number }`) as
+// `[{ text, url }]`, or null without a block. A step's `url` is null when
+// its link is missing or doesn't pass stepLink.
+export function stepsIn(body, config, issue) {
   const lines = searchable(body).split('\n').map((l) => l.replace(/\r$/, ''))
   const at = lines.lastIndexOf(STEPS_HEADING)
   if (at < 0) return null
@@ -316,28 +317,28 @@ export function stepsIn(body, config) {
   for (const line of lines.slice(at + 1)) {
     const m = line.match(STEP_LINE)
     if (!m || Number(m[1]) !== steps.length + 1) break
-    steps.push(stepOf(m[2].trim(), config))
+    steps.push(stepOf(m[2].trim(), config, issue))
   }
   return steps.length ? steps : null
 }
 
 // One step line without its number: the words before the link, as written
 // (without the ":" before the link), and the link if it is a safe one.
-function stepOf(rest, config) {
+function stepOf(rest, config, issue) {
   const last = rest.split(/\s+/).at(-1)
   const link = last.replace(/^<(.*)>$/, '$1')
   if (!link.startsWith('https://')) return { text: cutTo(rest, LINE_LENGTH), url: null }
   const words = rest.slice(0, rest.length - last.length).trim().replace(/:$/, '')
-  return { text: cutTo(words || rest, LINE_LENGTH), url: stepLink(link, config) }
+  return { text: cutTo(words || rest, LINE_LENGTH), url: stepLink(link, config, issue) }
 }
 
 // A step's link as a button, or null: only github.com under the org or
 // Sebastiaan's account, as a browser would keep it (no "." or ".."
 // segments, encoded or not), without a user name, password or port, and
 // without a query. A compare page is the exception: it may fill in only the
-// title and description (as the hand-off's own "Open the pull request here"
-// link), and must compare a branch of the bot in one of the org's repos.
-export function stepLink(link, config) {
+// title and description, must compare a branch of the bot in one of the
+// org's repos, and passes compareStepOk for the hand-off's `issue`.
+export function stepLink(link, config, issue) {
   if (!URL.canParse(link)) return null
   const url = new URL(link)
   if (url.href !== link || url.protocol !== 'https:' || url.hostname !== 'github.com' || url.username || url.password || url.port) return null
@@ -348,7 +349,20 @@ export function stepLink(link, config) {
   const q = link.indexOf('?')
   if (!isCompare(url)) return q < 0 ? link : null
   const [path, query] = q < 0 ? [link, ''] : [link.slice(0, q), link.slice(q)]
-  return compareOf(url, config)?.url === path && onlyOpenKeys(query) ? link : null
+  return compareOf(url, config)?.url === path && compareStepOk(url, query, issue) ? link : null
+}
+
+// What a compare step's description may close. In the hand-off's own repo:
+// exactly as the open row's link, so it closes this issue first, for the
+// gate and for GitHub. In another repo: nothing at all, by GitHub's reading
+// or the gate's, so the new pull request can't close or be gated on an
+// issue nobody named.
+function compareStepOk(url, query, { repo, number }) {
+  const [, owner, name] = url.pathname.split('/')
+  if (`${owner}/${name}`.toLowerCase() === repo.fullName.toLowerCase()) return opensThisIssue(query, repo, number)
+  if (!onlyOpenKeys(query)) return false
+  const body = new URLSearchParams(query).get('body') ?? ''
+  return closedBy(body, { fullName: `${owner}/${name}` }).length === 0 && !GATE_CLOSES.test(body)
 }
 
 // "/owner/name/compare/…": GitHub's page to open a pull request.
@@ -403,12 +417,12 @@ async function pullStepState(gh, [owner, name, number], config) {
   return { done: false, waitsFor: gate.state === 'success' ? null : `review-gate not green yet (${gate.reason || gate.state})` }
 }
 
-// The step of a hand-off to show now: `{ count, current }`, with `current`
+// The step of the hand-off on `issue` to show now: `{ count, current }`, with `current`
 // the first step that isn't done (`{ number, text, url, waitsFor }`), or
 // null when GitHub shows every step done. Null without a block. Steps are
 // checked in order and only up to the first one that isn't done.
-async function currentStep(gh, body, config) {
-  const steps = stepsIn(body, config)
+async function currentStep(gh, body, config, issue) {
+  const steps = stepsIn(body, config, issue)
   if (!steps) return null
   for (const [i, step] of steps.entries()) {
     const { done, waitsFor } = await stepState(gh, step, config)
@@ -542,7 +556,7 @@ async function readConversation(gh, base, owner, item, repo, config, now) {
   // A handed-off issue may still have to wait: for an open issue that blocks
   // it, or for the steps in the hand-off that are done.
   const [blockedBy, steps] = handedOff
-    ? await Promise.all([item.kind === 'issue' ? blockersOrUnknown(gh, repo.fullName, item.number) : [], currentStep(gh, botComment.body, config)])
+    ? await Promise.all([item.kind === 'issue' ? blockersOrUnknown(gh, repo.fullName, item.number) : [], currentStep(gh, botComment.body, config, { repo, number: item.number })])
     : [[], null]
   return {
     ...item,

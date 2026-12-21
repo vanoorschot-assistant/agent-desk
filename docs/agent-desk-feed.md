@@ -222,8 +222,14 @@ link the desk made up.
   would keep it (no `.` or `..` segments, encoded or not), without a user
   name, password or port, and without a query, except a compare page of the
   org's repos that compares a branch of the bot and has only the keys
-  `quick_pull`, `title` and `body`, each at most once. Otherwise the step
-  keeps its words without a button, and isn't checked on GitHub.
+  `quick_pull`, `title` and `body`, each at most once. A compare page in the
+  hand-off's own repo must pass the same check as the `open` row's link:
+  its decoded `body` closes this issue first, for the review gate's pattern
+  and for GitHub's wider reading. A compare page in another repo may close
+  nothing at all: neither GitHub's reading (also `Closes: #12`,
+  `owner/repo#12` or an issue URL) nor the gate's pattern may find a
+  reference in its `body`. Otherwise the step keeps its words without a
+  button, and isn't checked on GitHub.
 - **The runbook step** is a line `Install: <link>` in the bot's newest
   comment that has one, read from the last 30 days of comments. The link
   must be a file on the default branch of a watched repo of the org,
