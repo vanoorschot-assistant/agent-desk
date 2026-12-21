@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createGitHub, describeEvent, readRepo, readThread, roleOf } from '../src/github.js'
-import { NOW, ago, testConfig } from './helpers.js'
+import { assertNoPrivateNames, buildFeed } from '../src/feed.js'
+import { NOW, ago, repoResult, testConfig } from './helpers.js'
 
 const cfg = testConfig({ githubTokens: { 'vanoorschot-dev': 'tok-org' } })
 const priv = { fullName: 'vanoorschot-dev/link-pilot', owner: 'vanoorschot-dev', name: 'link-pilot', private: true }
@@ -58,6 +59,48 @@ test('events become lines, hidden for private repos', () => {
   assert.equal(describeEvent(ev('IssueCommentEvent', { issue: { number: 3 } }), priv, cfg, new Set()).text, 'commented on link-pilot#3')
   assert.equal(describeEvent(ev('WatchEvent', {}), pub, cfg, new Set()), null)
   assert.equal(describeEvent(ev('IssueCommentEvent', { issue: { number: 3 } }, 'stranger'), pub, cfg, new Set()), null)
+})
+
+test('a pull request line shows the current title, the payload title only when the list lacks the PR', () => {
+  const ev = (payload) => ({ type: 'PullRequestEvent', payload, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(5) })
+  const prs = new Map([[4, { title: 'Desk: plain words' }]])
+  const renamed = describeEvent(ev({ action: 'opened', pull_request: { number: 4, title: 'Desk: plain words (assistant#51)' } }), pub, cfg, new Set(), prs)
+  assert.equal(renamed.publicText, 'opened HobbyHub#4 — Desk: plain words')
+  assert.equal(renamed.text, 'opened HobbyHub#4 — Desk: plain words')
+  const unknown = describeEvent(ev({ action: 'opened', pull_request: { number: 5, title: 'Only in the payload' } }), pub, cfg, new Set(), prs)
+  assert.equal(unknown.publicText, 'opened HobbyHub#5 — Only in the payload')
+})
+
+test('an opened issue shows the current title; the payload title only to the owner', () => {
+  const ev = (issue) => ({ type: 'IssuesEvent', payload: { action: 'opened', issue }, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(5) })
+  const issueTitles = new Map([[8, 'Follow-up']])
+  const renamed = describeEvent(ev({ number: 8, title: 'Follow-up (assistant#51)' }), pub, cfg, new Set(), new Map(), issueTitles)
+  assert.equal(renamed.publicText, 'created HobbyHub#8 — Follow-up')
+  assert.equal(renamed.text, 'created HobbyHub#8 — Follow-up')
+  const unknown = describeEvent(ev({ number: 6, title: 'Follow-up (assistant#51)' }), pub, cfg, new Set(), new Map(), issueTitles)
+  assert.equal(unknown.publicText, 'created HobbyHub#6')
+  assert.equal(unknown.text, 'created HobbyHub#6 — Follow-up (assistant#51)')
+  assert.equal(describeEvent(ev({ number: 7 }), pub, cfg, new Set()).text, 'created HobbyHub#7')
+})
+
+test('a renamed pull request or issue no longer stops the public feed', async () => {
+  const base = '/repos/SebastiaanvanOorschot/HobbyHub'
+  const gh = fakeGh([
+    [`${base}/events`, [
+      { type: 'PullRequestEvent', payload: { action: 'opened', pull_request: { number: 4, title: 'Desk: plain words (assistant#51)' } }, actor: { login: 'vanoorschot-assistant' }, created_at: ago(5) },
+      { type: 'IssuesEvent', payload: { action: 'opened', issue: { number: 8, title: 'Follow-up (assistant#51)' } }, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(6) },
+      { type: 'IssuesEvent', payload: { action: 'opened', issue: { number: 6, title: 'Older (assistant#51)' } }, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(7) }
+    ]],
+    [`${base}/pulls`, [{ number: 4, state: 'closed', title: 'Desk: plain words', user: { login: 'vanoorschot-assistant' } }]],
+    [`${base}/issues`, [{ number: 8, state: 'closed', closed_at: ago(3), title: 'Follow-up' }, { number: 4, pull_request: {}, state: 'closed', title: 'Desk: plain words' }]],
+    [`${base}/`, []],
+    [base, { private: false }]
+  ])
+  const pubResult = await readRepo(gh, 'SebastiaanvanOorschot/HobbyHub', cfg, NOW)
+  const snapshot = { repos: [pubResult, repoResult({ fullName: 'vanoorschot-dev/assistant', private: true })] }
+  const feed = buildFeed('public', { snapshot, usage: null, health: null, now: NOW })
+  assert.doesNotThrow(() => assertNoPrivateNames(feed, snapshot))
+  assert.deepEqual(feed.activity.map((a) => a.text), ['opened HobbyHub#4 — Desk: plain words', 'created HobbyHub#8 — Follow-up', 'created HobbyHub#6'])
 })
 
 test('the client sends the owner token and reuses answers on 304', async () => {
