@@ -167,12 +167,6 @@ test('config reads lists and tokens from the environment', () => {
   assert.deepEqual(c.paEmails, ['noreply@anthropic.com'])
 })
 
-test('the time zone for clock times defaults to Amsterdam; an unknown one stops the start', () => {
-  assert.equal(loadConfig({}).timeZone, 'Europe/Amsterdam')
-  assert.equal(loadConfig({ TIME_ZONE: 'UTC' }).timeZone, 'UTC')
-  assert.throws(() => loadConfig({ TIME_ZONE: 'Mars/Olympus' }), /TIME_ZONE Mars\/Olympus is not a known time zone/)
-})
-
 test('the stream sends the feed at once, public or owner decided on the server', async (t) => {
   const { close, base } = await setup({ claims: { email: 'seb@example.com', exp: Date.now() / 1000 + 3600 } })
   t.after(close)

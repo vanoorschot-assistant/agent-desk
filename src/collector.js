@@ -78,7 +78,7 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
 
   // Also called right after new usage numbers or an agent event arrive.
   function rebuild(now = Date.now()) {
-    const input = { snapshot: state.snapshot, usage: usage.get(), health: state.health, agents: events.view(now), timeZone: config.timeZone, now }
+    const input = { snapshot: state.snapshot, usage: usage.get(), health: state.health, agents: events.view(now), now }
     const owner = buildFeed('owner', input)
     const pub = buildFeed('public', input)
     try {
