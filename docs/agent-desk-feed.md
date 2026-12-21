@@ -26,6 +26,15 @@ Access, with Sebastiaan's account) the full feed. The page never hides
 private data itself: whatever reaches the browser can be read in its network
 tab.
 
+A public repo's own text can name a private repo too (a pull request title
+or a branch name). The public feed then shows that
+line without its title or branch, and a task tile as `private task`. As a
+last step every public feed is checked for private repo names. If the check
+fails, the server keeps the previous public feed. Right after a start there
+is none yet: then it serves a **starting feed**, in the same shape, with no
+repo data, `status.text` and `latest.text` `the desk is starting`, and logs
+why. The owner feed is always the new one.
+
 ## Shape
 
 All times are ISO 8601 strings in UTC. Fields marked *owner* are empty or
@@ -49,7 +58,7 @@ redacted in the public feed.
 | `activity` | `[{ at, role, who, text }]` | GitHub activity, newest first. `role`: `me`, `pa`, `assistant`, `reviewer`, `builder`, `server`. |
 | `recent` | `[{ at, who, text }]` | The last 20 agent events, newest first. See "Recent" below. |
 | `usage` | `{ days: [{ date, tokens }], sessions, tokens, tokensScope, splitLabel, split: [{ name, pct }], limits }` | `date` is `YYYY-MM-DD`. `tokensScope` says what the numbers count: `sessions on the agent VM only`. `split` is `[]` and `splitLabel` `by repo: not known yet` until the exporter can tell repos apart. `limits`: see below. |
-| `thread` | `{ title, url \| null, messages: [{ at, role, who, text }] }` | One finished task. Text *owner*. |
+| `thread` | `{ title, url \| null, messages: [{ at, role, who, text }] }` | One finished task: the newest merged pull request. A public repo's story that names a private repo (in its title or a comment) is skipped for the next newest, with one log line. Text *owner*. |
 | `health` | `[{ name, ok, text }]` | Server tiles. Details *owner*. |
 
 ### Agents
