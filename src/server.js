@@ -143,15 +143,14 @@ export async function start(config = loadConfig()) {
   const stream = createFeedStream()
   const gh = createGitHub(config)
 
-  // A working role turns stale without any event, and a stale role's minutes
-  // go up, so rebuild (and push) the feed at that moment instead of waiting
-  // for the next poll.
-  let updateTimer = null
+  // A working role turns stale without any event, so rebuild (and push) the
+  // feed at that moment instead of waiting for the next poll.
+  let staleTimer = null
   const onFeeds = (feeds) => {
     stream.broadcast(feeds)
-    clearTimeout(updateTimer)
-    const updateAt = events.nextUpdateAt()
-    if (updateAt !== null) updateTimer = setTimeout(() => collector.rebuild(), Math.max(0, updateAt - Date.now()) + 1000)
+    clearTimeout(staleTimer)
+    const staleAt = events.nextStaleAt()
+    if (staleAt !== null) staleTimer = setTimeout(() => collector.rebuild(), Math.max(0, staleAt - Date.now()) + 1000)
   }
   const collector = createCollector({ config, gh, usage, events, onFeeds })
   const verifyAccessJwt = createAccessVerifier(config.access)
@@ -164,7 +163,7 @@ export async function start(config = loadConfig()) {
 
   const stop = () => {
     clearInterval(timer)
-    clearTimeout(updateTimer)
+    clearTimeout(staleTimer)
     // Open streams would keep the server from closing.
     stream.closeAll()
     server.close(() => process.exit(0))
