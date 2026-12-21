@@ -85,8 +85,9 @@ it up, the Secretary is `idle` and `status` says it is queued (see below).
 | nothing known since the desk restarted | `No news since the desk restarted` |
 
 `since` is when `state` last changed (for `stale`: 20 minutes after the last
-sign of life; for the queued Secretary: Sebastiaan's answer), or `null`
-while unknown, e.g. right after a restart.
+sign of life; for the queued Secretary: Sebastiaan's answer, owner only), or
+`null` while unknown, e.g. right after a restart, and for the queued
+Secretary in the public feed.
 
 ### Waiting on you
 
@@ -102,15 +103,19 @@ agents and is not shown.
 
 - A compare link counts only from the bot, only from its newest comment
   that has one (also when that link is no good), and only if it starts
-  with `https://github.com/vanoorschot-dev/`, points to the same repo and
-  has no `.` or `..` path segments (a browser would rewrite those to
-  another address).
+  with `https://github.com/vanoorschot-dev/`, points to the same repo,
+  compares a branch of the bot (`...vanoorschot-assistant:…`) and has no
+  `.` or `..` path segments (a browser would rewrite those to another
+  address). Only the first 10 000 characters of a comment are searched.
 - An issue and the pull request that closes it (`Closes #12` or
   `Closes owner/repo#12` in its description, or the branch of the issue's
   compare link) are one line; `meta` then says `closes <repo>#<number>`,
-  naming every waiting issue it closes. Only pull requests from the bot or
-  Sebastiaan are joined to an issue: anyone can open one on a public repo.
-  Someone else's pull request is shown only if it has the label itself.
+  naming every waiting issue it closes. Only pull requests opened by the
+  bot or Sebastiaan (their author, not the branch they come from) are
+  joined to an issue: anyone can open one on a public repo, also from a
+  branch of the bot's public fork. Someone else's pull request is shown
+  only if it has the label itself, and without the label its comments and
+  reviews are not read.
 - `at` is how long it has really been waiting: since the label was set, and
   for a pull request to review not before it was opened. The label time
   comes from the newest page of the item's events; if it isn't there, it is

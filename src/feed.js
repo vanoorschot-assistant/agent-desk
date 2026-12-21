@@ -37,9 +37,10 @@ function roleStatus(role, busyText, now) {
 // doorbell run picks it up), no sign of life, the last run failed, or idle.
 // Queued is idle with its own status line: the page knows no other states
 // than working, idle, waiting and stale.
-function secretaryTile(assistant, { lastRunResult, queued, queuedText }, now) {
+// `queue` is `{ since, text }` while an answer waits for the next run.
+function secretaryTile(assistant, { lastRunResult, queue }, now) {
   if (assistant.state === 'working') return { state: 'working', since: assistant.since, status: 'working' }
-  if (queued.length) return { state: 'idle', since: queued[0].at, status: queuedText }
+  if (queue) return { state: 'idle', since: queue.since, status: queue.text }
   if (lastRunResult === 'failed' && assistant.state === 'idle') return { state: 'idle', since: assistant.since, status: 'Last run failed' }
   return { state: assistant.state, since: assistant.since, status: roleStatus(assistant, 'working', now) }
 }
@@ -115,10 +116,16 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   // --- what waits on Sebastiaan ---------------------------------------------
   const { lines: waitingLines, queued } = whatWaits(repos)
   const queuedRefs = queued.map((q) => `${q.repo.name}#${q.number} (${clock(q.at, timeZone)})`)
-  const queuedText = priv(
-    `queued: your ${queued.length === 1 ? 'comment' : 'comments'} on ${queuedRefs.join(', ')}, starts at the next doorbell run`,
-    `queued: ${queued.length === 1 ? 'an answer' : `${queued.length} answers`} from Sebastiaan, starts at the next doorbell run`
-  )
+  // The time of his answer is owner-only, like its text.
+  const queue = queued.length
+    ? {
+        since: priv(queued[0].at, null),
+        text: priv(
+          `queued: your ${queued.length === 1 ? 'comment' : 'comments'} on ${queuedRefs.join(', ')}, starts at the next doorbell run`,
+          `queued: ${queued.length === 1 ? 'an answer' : `${queued.length} answers`} from Sebastiaan, starts at the next doorbell run`
+        )
+      }
+    : null
 
   // --- who is doing what -------------------------------------------------
   // The Secretary and its subagents come from the agent events.
@@ -182,7 +189,7 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
       { id: 'pa', name: 'PA', note: 'Claude app', side: 'left', state: 'idle', since: paLast, status: idleFor(paLast), star: true },
       ...subagentTiles('left'),
       { id: 'me', name: 'Sebastiaan', side: 'left', state: 'waiting', since: waitingSince, status: `${waitingLines.length} waiting` },
-      { id: 'assistant', name: 'Assistant', note: 'agent VM', side: 'right', ...secretaryTile(assistant, { lastRunResult: agents.lastRunResult, queued, queuedText }, now), star: true },
+      { id: 'assistant', name: 'Assistant', note: 'agent VM', side: 'right', ...secretaryTile(assistant, { lastRunResult: agents.lastRunResult, queue }, now), star: true },
       { id: 'builder', name: 'Builder', note: 'CI runner', side: 'right', state: builderRunning ? 'working' : 'idle', since: builderLast, status: builderRunning ? 'testing' : idleFor(builderLast) },
       ...subagentTiles('right')
     ],

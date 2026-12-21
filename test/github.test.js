@@ -1,9 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { closedBy, compareLinkIn, createGitHub, describeEvent, readRepo, readThread, roleOf } from '../src/github.js'
+import { whatWaits } from '../src/waiting.js'
 import { NOW, ago, testConfig } from './helpers.js'
 
 const cfg = testConfig({ githubTokens: { 'vanoorschot-dev': 'tok-org' } })
+const BOT = cfg.assistantLogin
 const priv = { fullName: 'vanoorschot-dev/link-pilot', owner: 'vanoorschot-dev', name: 'link-pilot', private: true }
 const pub = { fullName: 'SebastiaanvanOorschot/HobbyHub', owner: 'SebastiaanvanOorschot', name: 'HobbyHub', private: false }
 
@@ -168,25 +170,25 @@ test('reads a private repo: tasks, merged work, PA commits, the runner', async (
 test('a compare link counts only from the org and for the same repo', () => {
   const assistant = { fullName: 'vanoorschot-dev/assistant', owner: 'vanoorschot-dev', name: 'assistant', private: true }
   const good = 'See https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:desk-words'
-  assert.deepEqual(compareLinkIn(good, assistant), { url: good.slice(4), head: 'vanoorschot-assistant:desk-words' })
+  assert.deepEqual(compareLinkIn(good, assistant, BOT), { url: good.slice(4), head: 'vanoorschot-assistant:desk-words' })
   // a stranger's fork, another repo of the org, plain http, no link at all
-  assert.equal(compareLinkIn('https://github.com/stranger/assistant/compare/master...stranger:assistant:evil', assistant), null)
-  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/webserver/compare/main...vanoorschot-assistant:webserver:x', assistant), null)
-  assert.equal(compareLinkIn('http://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:x', assistant), null)
-  assert.equal(compareLinkIn(null, assistant), null)
+  assert.equal(compareLinkIn('https://github.com/stranger/assistant/compare/master...stranger:assistant:evil', assistant, BOT), null)
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/webserver/compare/main...vanoorschot-assistant:webserver:x', assistant, BOT), null)
+  assert.equal(compareLinkIn('http://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:x', assistant, BOT), null)
+  assert.equal(compareLinkIn(null, assistant, BOT), null)
   // the short head form owner:branch, and a branch with a slash
-  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:b1', assistant).head, 'vanoorschot-assistant:b1')
-  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:feat/x', assistant).head, 'vanoorschot-assistant:feat/x')
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:b1', assistant, BOT).head, 'vanoorschot-assistant:b1')
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:feat/x', assistant, BOT).head, 'vanoorschot-assistant:feat/x')
 })
 
 test('a compare link with "." or ".." segments does not count: it could lead anywhere', () => {
   const assistant = { fullName: 'vanoorschot-dev/assistant', owner: 'vanoorschot-dev', name: 'assistant', private: true }
   // a browser makes these https://github.com/stranger/evil/pull/1 and https://github.com/stranger/x/compare/...
-  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:b1/../../../../stranger/evil/pull/1', assistant), null)
-  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/../../../stranger/x/compare/master...stranger:x:y', assistant), null)
-  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:b1/./x', assistant), null)
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:b1/../../../../stranger/evil/pull/1', assistant, BOT), null)
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/../../../stranger/x/compare/master...stranger:x:y', assistant, BOT), null)
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:b1/./x', assistant, BOT), null)
   // percent-encoded dots end the link before them; what is left is the plain branch
-  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:b1/%2e%2e/%2e%2e/x', assistant).url, 'https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:b1/')
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:b1/%2e%2e/%2e%2e/x', assistant, BOT).url, 'https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:b1/')
 })
 
 test('getNewest reads the last page of a list through the Link header', async () => {
@@ -210,10 +212,12 @@ test('getNewest reads the last page of a list through the Link header', async ()
 
 // One labelled issue #5 and one open pull request in link-pilot, with these
 // comments and events, as readRepo reads them.
-async function readOneIssue({ comments = [], events = [], pulls = [] }) {
+// `alsoLabelled`: more entries of the labelled list; `calls` collects every
+// path read.
+async function readOneIssue({ comments = [], events = [], pulls = [], alsoLabelled = [], calls = [] }) {
   const base = '/repos/vanoorschot-dev/link-pilot'
   const gh = fakeGh([
-    [`${base}/issues?state=open&labels=needs-sebastiaan`, [{ number: 5, title: 'Q', html_url: 'u5', created_at: ago(300) }]],
+    [`${base}/issues?state=open&labels=needs-sebastiaan`, [{ number: 5, title: 'Q', html_url: 'u5', created_at: ago(300) }, ...alsoLabelled]],
     [`${base}/issues/5/events`, events],
     [`${base}/issues/5/comments`, comments],
     [`${base}/issues/`, []],
@@ -223,7 +227,11 @@ async function readOneIssue({ comments = [], events = [], pulls = [] }) {
     [`${base}/`, []],
     [base, { private: true }]
   ])
-  return readRepo(gh, 'vanoorschot-dev/link-pilot', cfg, NOW)
+  const logged = (read) => (path, owner) => {
+    calls.push(path)
+    return read(path, owner)
+  }
+  return readRepo({ get: logged(gh.get), getNewest: logged(gh.getNewest) }, 'vanoorschot-dev/link-pilot', cfg, NOW)
 }
 const goodLink = 'https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:b1'
 
@@ -251,11 +259,51 @@ test('a label event not on the last page of events leaves the label time unknown
   assert.equal(r.conversations[0].ownerAnsweredAt, ago(2))
 })
 
-test("only the bot's and Sebastiaan's pull requests count as the team's", async () => {
-  const pr = (number, login, headOwner) => ({ number, state: 'open', title: 'T', html_url: `u${number}`, created_at: ago(9), updated_at: ago(9), draft: false, body: 'Closes #5', user: { login }, head: { label: `${headOwner}:b`, sha: `s${number}`, repo: { owner: { login: headOwner } } } })
-  const r = await readOneIssue({ pulls: [pr(11, 'stranger', 'stranger'), pr(12, 'vanoorschot-assistant', 'vanoorschot-assistant'), pr(13, 'SebastiaanvanOorschot', 'vanoorschot-dev')] })
+// An open pull request in link-pilot that says it closes #5.
+const openPr = (number, login, headOwner) => ({ number, state: 'open', title: 'T', html_url: `u${number}`, created_at: ago(9), updated_at: ago(9), draft: false, body: 'Closes #5', user: { login }, head: { label: `${headOwner}:b1`, sha: `s${number}`, repo: { owner: { login: headOwner } } } })
+const asLabelled = (pr) => ({ number: pr.number, title: pr.title, html_url: pr.html_url, created_at: pr.created_at, pull_request: {} })
+
+test("the author decides whose pull request it is, not the head branch", async () => {
+  // Anyone can open a pull request from a branch of the bot's public fork.
+  const fromBotFork = openPr(11, 'stranger', 'vanoorschot-assistant')
+  const r = await readOneIssue({
+    pulls: [fromBotFork, openPr(12, 'vanoorschot-assistant', 'vanoorschot-assistant'), openPr(13, 'SebastiaanvanOorschot', 'vanoorschot-dev')],
+    alsoLabelled: [asLabelled(fromBotFork)]
+  })
   const team = Object.fromEntries(r.conversations.filter((c) => c.kind === 'pr').map((c) => [c.number, c.fromTeam]))
   assert.deepEqual(team, { 11: false, 12: true, 13: true })
+})
+
+test("a stranger's pull request from the bot's fork does not take over the issue's line", async () => {
+  const r = await readOneIssue({
+    comments: [{ user: { login: 'vanoorschot-assistant' }, body: `Ready: ${goodLink}`, html_url: 'c1', created_at: ago(20) }],
+    events: [{ event: 'labeled', label: { name: 'needs-sebastiaan' }, created_at: ago(30) }],
+    pulls: [openPr(11, 'stranger', 'vanoorschot-assistant')]
+  })
+  const { lines } = whatWaits([r])
+  assert.deepEqual(lines.map((l) => [l.action, l.item.number]), [['open-pr', 5]])
+})
+
+test("an unlabelled pull request by someone else is not read further", async () => {
+  const calls = []
+  const r = await readOneIssue({ pulls: [openPr(11, 'stranger', 'stranger'), openPr(12, 'vanoorschot-assistant', 'vanoorschot-assistant')], calls })
+  assert.deepEqual(r.conversations.map((c) => c.number), [5, 12])
+  assert.equal(calls.some((p) => /\/(pulls|issues)\/11\//.test(p)), false)
+  assert.ok(calls.some((p) => p.includes('/pulls/12/reviews')))
+})
+
+test('a compare link must compare a branch of the bot', () => {
+  const assistant = { fullName: 'vanoorschot-dev/assistant', owner: 'vanoorschot-dev', name: 'assistant', private: true }
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...stranger:assistant:x', assistant, BOT), null)
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...Vanoorschot-Assistant:assistant:x', assistant, BOT).head, 'vanoorschot-assistant:x')
+})
+
+test('a long run of dots does not make the compare link search slow', () => {
+  const assistant = { fullName: 'vanoorschot-dev/assistant', owner: 'vanoorschot-dev', name: 'assistant', private: true }
+  const body = `https://github.com/vanoorschot-dev/assistant/compare/${'.'.repeat(60000)}`
+  const start = performance.now()
+  assert.equal(compareLinkIn(body, assistant, BOT), null)
+  assert.ok(performance.now() - start < 100)
 })
 
 test('a pull request body names the issues it closes', () => {

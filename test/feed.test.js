@@ -262,6 +262,8 @@ test('an answer by Sebastiaan after the label: not shown, the Secretary is queue
 
   const pub = buildFeed('public', inp)
   assert.equal(agent(pub, 'assistant').status, 'queued: an answer from Sebastiaan, starts at the next doorbell run')
+  // when he answered is owner-only too
+  assert.equal(agent(pub, 'assistant').since, null)
   assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
   assert.doesNotMatch(JSON.stringify(pub), /link-pilot|#52/)
 })

@@ -141,7 +141,12 @@ const COMMENT_DAYS = 30
 const COMPARE_OWNER = 'vanoorschot-dev'
 const ANY_COMPARE_LINK = /https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/compare\//
 // https://github.com/<owner>/<repo>/compare/<base>...<head owner>:[<repo>:]<branch>
-const COMPARE_LINK = /https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/compare\/[A-Za-z0-9_./-]+?\.\.\.([A-Za-z0-9_.-]+):(?:[A-Za-z0-9_.-]+:)?([A-Za-z0-9_./-]+)/
+// The base has no ".." (git refuses it in a branch name), so "..." can only
+// match one way: a long run of dots can't make the match slow.
+const COMPARE_LINK = /https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/compare\/[A-Za-z0-9_/-]+(?:\.[A-Za-z0-9_/-]+)*\.\.\.([A-Za-z0-9_.-]+):(?:[A-Za-z0-9_.-]+:)?([A-Za-z0-9_./-]+)/
+// Comment bodies are only searched this far; a hand-off comment is far shorter.
+const BODY_SEARCHED = 10000
+const searchable = (body) => String(body ?? '').slice(0, BODY_SEARCHED)
 // GitHub's closing keywords, with "#12", "owner/name#12" or an issue URL.
 const CLOSES = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/issues\/|(?:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+))?#)(\d+)/gi
 
@@ -149,20 +154,21 @@ const CLOSES = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:https:\/\/git
 // across repos.
 export const itemKey = (fullName, number) => `${fullName.toLowerCase()}#${number}`
 
-// The compare link in a bot comment, if it starts with the org's address and
-// points to this repo. A branch name can't end in a dot, so a full stop after
-// the link is not part of it. A link the browser would rewrite (a "." or ".."
-// segment, as in ".../compare/master...bot:b1/../../../stranger/evil") could
-// lead anywhere, so it doesn't count: the link must be exactly what
-// `new URL()` makes of it. The pattern allows no "%", so no encoded dots.
-export function compareLinkIn(body, repo) {
-  const m = String(body ?? '').match(COMPARE_LINK)
+// The compare link in a bot comment, if it starts with the org's address,
+// points to this repo and compares a branch of the bot (`botLogin`). A branch
+// name can't end in a dot, so a full stop after the link is not part of it.
+// A link the browser would rewrite (a "." or ".." segment, as in
+// ".../compare/master...bot:b1/../../../stranger/evil") could lead anywhere,
+// so it doesn't count: the link must be exactly what `new URL()` makes of it.
+// The pattern allows no "%", so no encoded dots.
+export function compareLinkIn(body, repo, botLogin) {
+  const m = searchable(body).match(COMPARE_LINK)
   if (!m) return null
   const link = m[0].replace(/\.+$/, '')
   if (new URL(link).href !== link) return null
   const [, owner, name, headOwner, rawBranch] = m
   const sameRepo = owner.toLowerCase() === repo.owner.toLowerCase() && name.toLowerCase() === repo.name.toLowerCase()
-  if (owner.toLowerCase() !== COMPARE_OWNER || !sameRepo) return null
+  if (owner.toLowerCase() !== COMPARE_OWNER || !sameRepo || !sameLogin(headOwner, botLogin)) return null
   return { url: link, head: `${headOwner.toLowerCase()}:${rawBranch.replace(/\.+$/, '')}` }
 }
 
@@ -204,12 +210,12 @@ async function readConversation(gh, base, owner, item, repo, config, now) {
   const byBot = comments.filter((c) => sameLogin(c.user?.login, config.assistantLogin))
   // Only the newest bot comment that has a compare link counts, also when
   // its link is no good: an older good link is not used then.
-  const withCompare = byBot.filter((c) => ANY_COMPARE_LINK.test(c.body ?? '')).at(-1)
+  const withCompare = byBot.filter((c) => ANY_COMPARE_LINK.test(searchable(c.body))).at(-1)
   return {
     ...item,
     labelAt: newest(events.filter((e) => e.event === 'labeled' && e.label?.name === config.waitingLabel).map((e) => e.created_at)),
     botCommentUrl: byBot.at(-1)?.html_url ?? null,
-    compare: withCompare ? compareLinkIn(withCompare.body, repo) : null,
+    compare: withCompare ? compareLinkIn(withCompare.body, repo, config.assistantLogin) : null,
     ownerAnsweredAt: newest([
       ...comments.filter((c) => sameLogin(c.user?.login, config.ownerLogin)).map((c) => c.created_at),
       ...reviews.filter((r) => sameLogin(r.user?.login, config.ownerLogin)).map((r) => r.submitted_at)
@@ -235,14 +241,17 @@ function pullItem(pr, issue, repo, config) {
     head,
     closes: closedBy(pr?.body, repo),
     // Only the bot's and Sebastiaan's pull requests are joined to an issue:
-    // anyone can open one on a public repo that says "Closes #12".
-    fromTeam: Boolean(head?.startsWith(`${config.assistantLogin.toLowerCase()}:`)) || sameLogin(author, config.assistantLogin) || sameLogin(author, config.ownerLogin)
+    // anyone can open one on a public repo that says "Closes #12", also from
+    // a branch of the bot's public fork, so the author decides, not the head.
+    fromTeam: sameLogin(author, config.assistantLogin) || sameLogin(author, config.ownerLogin)
   }
 }
 
 // The open items that may wait on Sebastiaan: every open issue or pull
-// request with the label, and every open pull request (it may close a
-// labelled issue, here or in another repo).
+// request with the label, and every open pull request of the bot or
+// Sebastiaan (it may close a labelled issue, here or in another repo).
+// Someone else's pull request without the label is never shown, so its
+// conversation is not read.
 async function readConversations(gh, base, owner, repo, openPulls, config, now) {
   const labelled = await gh.get(`${base}/issues?state=open&labels=${encodeURIComponent(config.waitingLabel)}&per_page=100`, owner)
   const pullByNumber = new Map(openPulls.map((pr) => [pr.number, pr]))
@@ -252,7 +261,10 @@ async function readConversations(gh, base, owner, repo, openPulls, config, now) 
       : { kind: 'issue', number: i.number, title: i.title, url: i.html_url, createdAt: i.created_at, labelled: true, draft: false, head: null, closes: [], fromTeam: false }
   const items = [
     ...labelled.map(labelledItem),
-    ...openPulls.filter((pr) => !labelled.some((i) => i.number === pr.number)).map((pr) => pullItem(pr, null, repo, config))
+    ...openPulls
+      .filter((pr) => !labelled.some((i) => i.number === pr.number))
+      .map((pr) => pullItem(pr, null, repo, config))
+      .filter((pr) => pr.fromTeam)
   ]
   return Promise.all(items.map((item) => readConversation(gh, base, owner, item, repo, config, now)))
 }
