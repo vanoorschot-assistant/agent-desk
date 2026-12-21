@@ -157,6 +157,14 @@ function liveGh(state = {}) {
         { type: 'PullRequestEvent', payload: { action: 'merged', number: 8 }, actor: { login: ME }, created_at: ago(60) },
         { type: 'PushEvent', payload: { size: 1, ref: 'refs/heads/webserver-route', head: 'h10' }, actor: { login: BOT }, created_at: ago(30) }
       ]
+    },
+    // A second public repo, whose pull request names the first.
+    HobbyHub: {
+      issues: [],
+      labelled: [],
+      comments: {},
+      pulls: [pull('HobbyHub', 3, 'Link the agent-desk page', { state: 'open' })],
+      events: [{ type: 'PullRequestEvent', payload: { action: 'opened', number: 3 }, actor: { login: BOT }, created_at: ago(1) }]
     }
   }
   const gh = {
@@ -184,11 +192,11 @@ function liveGh(state = {}) {
   return gh
 }
 
-function liveCollector(gh, log) {
+function liveCollector(gh, log, repos = LIVE_REPOS) {
   const events = createEventStore()
   events.apply({ kind: 'subagent_start', session: 's1', agentType: 'worker', repo: 'vanoorschot-dev/webserver', at: ago(3), data: {} })
   events.apply({ kind: 'subagent_stop', session: 's1', agentType: 'worker', repo: 'vanoorschot-dev/webserver', at: ago(2), data: {} })
-  const config = testConfig({ repos: LIVE_REPOS, timeZone: 'Europe/Amsterdam' })
+  const config = testConfig({ repos, timeZone: 'Europe/Amsterdam' })
   return createCollector({ config, gh, usage: { get: () => usageReport() }, events, log })
 }
 
@@ -233,13 +241,15 @@ test('a story that names a private repo is skipped for the next one, logged once
   assert.equal(clean.state.feeds.public.thread.title, 'agent-desk#8 · Desk: only show what is true')
 })
 
-test('a story judged before its private repo loaded is checked again', async () => {
+test('a private repo that has not loaded yet counts as private', async () => {
   const log = logLines()
   const state = { fail: 'vanoorschot-dev/assistant' }
   const c = liveCollector(liveGh(state), log)
   await c.run(NOW)
-  // Without that repo the story can't name it yet.
-  assert.match(c.state.feeds.owner.thread.title, /^agent-desk#8 · /)
+  const first = JSON.stringify(c.state.feeds.public).toLowerCase()
+  assert.ok(!first.includes('assistant#') && !first.includes('vanoorschot-dev/assistant'))
+  assert.equal(c.state.feeds.public.thread.title, 'agent-desk#7 · Desk: plain words')
+  assert.equal(c.state.lastError, null)
   state.fail = null
   await c.run(NOW)
   await c.run(NOW)
@@ -247,4 +257,23 @@ test('a story judged before its private repo loaded is checked again', async () 
   assert.equal(c.state.lastError, null)
   assert.equal(c.state.feeds.public.thread.title, 'agent-desk#7 · Desk: plain words')
   assert.equal(log.lines.filter((l) => l.includes('names a private repo')).length, 1)
+})
+
+test('a public repo that fails to load does not stop the public feed', async () => {
+  const log = logLines()
+  const state = { fail: 'vanoorschot-dev/agent-desk' }
+  const c = liveCollector(liveGh(state), log, [...LIVE_REPOS, 'SebastiaanvanOorschot/HobbyHub'])
+  for (let round = 0; round < 2; round++) {
+    await c.run(NOW)
+    assert.equal(c.state.lastError, null)
+    assert.notEqual(c.state.feeds.public.status.text, 'the desk is starting')
+    // Its name is unknown as public yet: hidden in the other repo's lines.
+    assert.equal(c.state.feeds.public.activity[0].text, 'opened HobbyHub#3')
+    assert.equal(c.state.feeds.owner.activity[0].text, 'opened HobbyHub#3 — Link the agent-desk page')
+  }
+  // Once it loads, its name is public again.
+  state.fail = null
+  await c.run(NOW)
+  assert.equal(c.state.feeds.public.activity[0].text, 'opened HobbyHub#3 — Link the agent-desk page')
+  assert.equal(c.state.feeds.public.thread.title, 'agent-desk#7 · Desk: plain words')
 })

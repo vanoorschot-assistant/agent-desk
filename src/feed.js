@@ -114,9 +114,9 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   // A repo we don't know as public counts as private: the safe side.
   const knownPublic = new Set(repos.filter((r) => !r.repo.private).flatMap((r) => [r.repo.name, r.repo.fullName]))
   const repoLabel = (name) => (owner || knownPublic.has(name) ? name.split('/').pop() : null)
-  // A public repo's own text (a title, a branch) may name a private repo:
-  // then it is private too.
-  const namesPrivate = (text) => namesPrivateRepo(text, repos)
+  // A public repo's own text (a title, a branch) may name a private repo,
+  // or a repo that hasn't loaded yet: then it is private too.
+  const namesPrivate = (text) => namesPrivateRepo(text, snapshot)
 
   // --- what waits on Sebastiaan ---------------------------------------------
   const { lines: waitingLines, queued } = whatWaits(repos)
@@ -280,14 +280,22 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   }
 }
 
-// Does this text name one of the private repos among `repos` (readRepo results)?
-export function namesPrivateRepo(text, repos) {
+// The full names of the repos the public feed may not name: the private
+// ones, and every watched repo that hasn't loaded yet (`snapshot.unloaded`):
+// its privacy is unknown, so it counts as private, the safe side.
+function privateNames(snapshot) {
+  const loaded = (snapshot?.repos ?? []).filter((r) => r.repo.private).map((r) => r.repo.fullName)
+  return [...loaded, ...(snapshot?.unloaded ?? [])]
+}
+
+// Does this text name one of the snapshot's private repos?
+export function namesPrivateRepo(text, snapshot) {
   const lower = String(text ?? '').toLowerCase()
-  for (const r of repos) {
-    if (!r.repo.private) continue
+  for (const fullName of privateNames(snapshot)) {
+    const name = fullName.split('/').pop().toLowerCase()
     // Match the name as a whole word-ish token, e.g. "link-pilot" or "assistant#12".
-    const names = [r.repo.fullName.toLowerCase(), `${r.repo.name.toLowerCase()}#`, `${r.repo.name.toLowerCase()}/`]
-    if (r.repo.name.length > 3 && !['assistant'].includes(r.repo.name.toLowerCase())) names.push(r.repo.name.toLowerCase())
+    const names = [fullName.toLowerCase(), `${name}#`, `${name}/`]
+    if (name.length > 3 && !['assistant'].includes(name)) names.push(name)
     if (names.some((n) => lower.includes(n))) return true
   }
   return false
@@ -295,7 +303,7 @@ export function namesPrivateRepo(text, repos) {
 
 // Last line of defence: the public feed may not mention a private repo.
 export function assertNoPrivateNames(feed, snapshot) {
-  if (namesPrivateRepo(JSON.stringify(feed), snapshot?.repos ?? [])) throw new Error('public feed would show a private repo')
+  if (namesPrivateRepo(JSON.stringify(feed), snapshot)) throw new Error('public feed would show a private repo')
 }
 
 // The public feed while there is no safe one yet: no repo data at all, only

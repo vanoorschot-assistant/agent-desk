@@ -27,9 +27,10 @@ private data itself: whatever reaches the browser can be read in its network
 tab.
 
 A public repo's own text can name a private repo too (a pull request title
-or a branch name). The public feed then shows that
-line without its title or branch, and a task tile as `private task`. As a
-last step every public feed is checked for private repo names. If the check
+or a branch name). The public feed then shows that line without its title
+or branch, and a task tile as `private task`. A watched repo that hasn't
+loaded yet counts as private here, as its privacy is unknown; once it
+loads, its real privacy is used. As a last step every public feed is checked for private repo names. If the check
 fails, the server keeps the previous public feed. Right after a start there
 is none yet: then it serves a **starting feed**, in the same shape, with no
 repo data, `status.text` and `latest.text` `the desk is starting`, and logs

@@ -26,6 +26,9 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
 
   async function snapshotFromCache() {
     const repos = config.repos.map((r) => repoCache.get(r)).filter(Boolean)
+    // Watched repos that never loaded: their privacy is unknown, so the
+    // leak check counts them as private.
+    const unloaded = config.repos.filter((r) => !repoCache.has(r))
 
     // The most recently merged pull request becomes the "one task" story,
     // unless a public repo's story names a private repo (its title, or a
@@ -33,7 +36,7 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
     // repo's story is shown hidden, so it never leaks. Checked against the
     // repos of this round each time: a private repo that failed to load
     // before may have loaded now.
-    const names = (t) => !t.repo.private && namesPrivateRepo(JSON.stringify(t), repos)
+    const names = (t) => !t.repo.private && namesPrivateRepo(JSON.stringify(t), { repos, unloaded })
     const previous = state.snapshot?.thread && !names(state.snapshot.thread) ? state.snapshot.thread : null
     const candidates = repos
       .flatMap((r) => r.recentMerged.map((pr) => ({ r, pr, key: `${r.repo.fullName}#${pr.number}@${pr.merged_at}` })))
@@ -62,7 +65,7 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
       thread = cached.thread
       break
     }
-    return { repos, thread }
+    return { repos, unloaded, thread }
   }
 
   async function run(now = Date.now()) {
