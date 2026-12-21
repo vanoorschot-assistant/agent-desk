@@ -231,8 +231,8 @@ test('reads a private repo: tasks, merged work, PA commits, the runner', async (
 
 test('a compare link counts only from the org and for the same repo', () => {
   const assistant = { fullName: 'vanoorschot-dev/assistant', owner: 'vanoorschot-dev', name: 'assistant', private: true }
-  const good = 'See https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:desk-words'
-  assert.deepEqual(compareLinkIn(good, assistant, BOT), { url: good.slice(4), head: 'vanoorschot-assistant:desk-words' })
+  const good = 'See https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:example-branch'
+  assert.deepEqual(compareLinkIn(good, assistant, BOT), { url: good.slice(4), head: 'vanoorschot-assistant:example-branch' })
   // a stranger's fork, another repo of the org, plain http, no link at all
   assert.equal(compareLinkIn('https://github.com/stranger/assistant/compare/master...stranger:assistant:evil', assistant, BOT), null)
   assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/webserver/compare/main...vanoorschot-assistant:webserver:x', assistant, BOT), null)
