@@ -163,6 +163,7 @@ function liveGh(state = {}) {
     getNewest: (path) => gh.get(path),
     get: async (path) => {
       state.calls?.push(path)
+      if (state.fail && path.includes(state.fail)) throw new Error('boom')
       const [, owner, name, rest] = path.match(/^\/repos\/([^/]+)\/([^/?]+)(.*)$/)
       const d = data[name]
       const all = [...d.issues, ...d.pulls.map((p) => ({ ...p, pull_request: {} }))]
@@ -230,4 +231,20 @@ test('a story that names a private repo is skipped for the next one, logged once
   const clean = liveCollector(liveGh({ cleanStory: true }), logLines())
   await clean.run(NOW)
   assert.equal(clean.state.feeds.public.thread.title, 'agent-desk#8 · Desk: only show what is true')
+})
+
+test('a story judged before its private repo loaded is checked again', async () => {
+  const log = logLines()
+  const state = { fail: 'vanoorschot-dev/assistant' }
+  const c = liveCollector(liveGh(state), log)
+  await c.run(NOW)
+  // Without that repo the story can't name it yet.
+  assert.match(c.state.feeds.owner.thread.title, /^agent-desk#8 · /)
+  state.fail = null
+  await c.run(NOW)
+  await c.run(NOW)
+  assert.doesNotThrow(() => assertNoPrivateNames(c.state.feeds.public, c.state.snapshot))
+  assert.equal(c.state.lastError, null)
+  assert.equal(c.state.feeds.public.thread.title, 'agent-desk#7 · Desk: plain words')
+  assert.equal(log.lines.filter((l) => l.includes('names a private repo')).length, 1)
 })

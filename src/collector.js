@@ -13,7 +13,7 @@ const STORY_TRIES = 5
 export function createCollector({ config, gh, usage, events, onFeeds = () => {}, fetchImpl = globalThis.fetch, log = console }) {
   const state = { snapshot: null, health: null, feeds: null, lastError: null, lastRunAt: null }
   const repoCache = new Map() // fullName -> last good readRepo result
-  const threadCache = new Map() // "repo#number@merged_at" -> { thread, names: does it name a private repo }
+  const threadCache = new Map() // "repo#number@merged_at" -> { thread, logged: its skip was logged }
 
   async function readRepos(names, now) {
     const results = await Promise.allSettled(names.map((r) => readRepo(gh, r, config, now)))
@@ -30,31 +30,36 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
     // The most recently merged pull request becomes the "one task" story,
     // unless a public repo's story names a private repo (its title, or a
     // comment that links an issue there): then the next one. A private
-    // repo's story is shown hidden, so it never leaks.
+    // repo's story is shown hidden, so it never leaks. Checked against the
+    // repos of this round each time: a private repo that failed to load
+    // before may have loaded now.
+    const names = (t) => !t.repo.private && namesPrivateRepo(JSON.stringify(t), repos)
+    const previous = state.snapshot?.thread && !names(state.snapshot.thread) ? state.snapshot.thread : null
     const candidates = repos
       .flatMap((r) => r.recentMerged.map((pr) => ({ r, pr, key: `${r.repo.fullName}#${pr.number}@${pr.merged_at}` })))
       .sort((a, b) => Date.parse(b.pr.merged_at) - Date.parse(a.pr.merged_at))
       .slice(0, STORY_TRIES)
     for (const key of threadCache.keys()) if (!candidates.some((c) => c.key === key)) threadCache.delete(key)
 
-    let thread = candidates.length ? null : (state.snapshot?.thread ?? null)
+    let thread = candidates.length ? null : previous
     for (const { r, pr, key } of candidates) {
       if (!threadCache.has(key)) {
         try {
-          const read = await readThread(gh, r.repo, pr, config, r.paShas)
-          const names = !r.repo.private && namesPrivateRepo(JSON.stringify(read), repos)
-          if (names) log.warn(`agent-desk: story ${key} names a private repo; taking the next one`)
-          threadCache.set(key, { thread: read, names })
+          threadCache.set(key, { thread: await readThread(gh, r.repo, pr, config, r.paShas), logged: false })
         } catch (e) {
           // Keep the story we had rather than skip to an older one.
           log.warn(`agent-desk: thread: ${e.message}`)
-          thread = state.snapshot?.thread ?? null
+          thread = previous
           break
         }
       }
-      const { thread: read, names } = threadCache.get(key)
-      if (names) continue
-      thread = read
+      const cached = threadCache.get(key)
+      if (names(cached.thread)) {
+        if (!cached.logged) log.warn(`agent-desk: story ${key} names a private repo; taking the next one`)
+        cached.logged = true
+        continue
+      }
+      thread = cached.thread
       break
     }
     return { repos, thread }
