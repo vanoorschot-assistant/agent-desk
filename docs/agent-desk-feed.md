@@ -31,9 +31,11 @@ public repo, so the public feed shows a title only when the bot
 (`vanoorschot-assistant`) or Sebastiaan (the PA pushes as him) wrote it.
 Anyone else's title shows as `an issue from someone else` or
 `a pull request from someone else`: on a task tile, in an `activity` line
-(also for a pull request Sebastiaan merged) and in the `thread` title, and
-that pull request's own opening line in the story is generic. The owner feed
-keeps the real titles.
+(also for a pull request Sebastiaan merged) and in the `thread` title. Such a
+pull request is never the team's work, also when it comes from a branch of
+the bot's public fork: its opening is no team member's line in the story or
+in `activity`, and it never makes the Secretary's status or a tile
+`working`. The owner feed keeps the real titles.
 
 A public repo's own text can name a private repo too (a pull request title
 or a branch name). The public feed then shows that line without its title

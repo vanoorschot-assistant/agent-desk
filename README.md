@@ -46,7 +46,9 @@ open streams at once.
 Roles come from who did something: the bot `vanoorschot-assistant` is the
 assistant (its reviews are the reviewer), commits with the PA's author email
 are the PA, pull requests from the bot's fork are the assistant's, the rest
-by me is me, and `github-actions[bot]` is the builder.
+by me is me, and `github-actions[bot]` is the builder. The fork and the PA's
+email count only for a pull request the bot or I opened: anyone can open one
+from the bot's public fork, or write commits with that email.
 
 ## Settings
 
