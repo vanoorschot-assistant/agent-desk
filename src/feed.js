@@ -342,7 +342,9 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
       tokensScope: 'sessions on the agent VM only',
       splitLabel: 'by repo: not known yet',
       split: [],
-      limits
+      // The plan limits are Sebastiaan's subscription: owner only, and the
+      // public feed has no `limits` field at all rather than an empty one.
+      ...(owner ? { limits } : {})
     },
     thread,
     health: healthTiles

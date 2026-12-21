@@ -133,4 +133,5 @@ and `rate_limits.seven_day`):
 
 `usedPct` is 0–100. A window may be left out or `null` (Claude Code leaves
 it out until the session's first answer). Each event replaces the previous
-limits; a window past its `resetsAt` shows as unknown.
+limits; a window past its `resetsAt` shows as unknown. Only the owner feed
+shows them.

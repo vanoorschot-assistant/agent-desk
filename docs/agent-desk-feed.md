@@ -55,8 +55,8 @@ why. The owner feed is always the new one.
 
 ## Shape
 
-All times are ISO 8601 strings in UTC. Fields marked *owner* are empty or
-redacted in the public feed.
+All times are ISO 8601 strings in UTC. Fields marked *owner* are empty,
+redacted or absent in the public feed.
 
 | Field | Type | Notes |
 |---|---|---|
@@ -76,7 +76,7 @@ redacted in the public feed.
 | `map.links` | `[{ from, to, kind: "review" }]` | Dashed lines between agents. |
 | `activity` | `[{ at, role, who, text }]` | GitHub activity, newest first. `role`: `me`, `pa`, `assistant`, `reviewer`, `builder`, `server`. |
 | `recent` | `[{ at, who, text }]` | The last 20 agent events, newest first. See "Recent" below. |
-| `usage` | `{ days: [{ date, tokens }], sessions, tokens, tokensScope, splitLabel, split: [{ name, pct }], limits }` | `date` is `YYYY-MM-DD`. `tokensScope` says what the numbers count: `sessions on the agent VM only`. `split` is `[]` and `splitLabel` `by repo: not known yet` until the exporter can tell repos apart. `limits`: see below. |
+| `usage` | `{ days: [{ date, tokens }], sessions, tokens, tokensScope, splitLabel, split: [{ name, pct }], limits? }` | `date` is `YYYY-MM-DD`. `tokensScope` says what the numbers count: `sessions on the agent VM only`. `split` is `[]` and `splitLabel` `by repo: not known yet` until the exporter can tell repos apart. `limits` *owner*: only in the owner feed, see below; the public feed has no `limits` field. |
 | `thread` | `{ title, url \| null, messages: [{ at, role, who, text }] }` | One finished task: the newest merged pull request. A public repo's story that names a private repo (in its title or a comment) is skipped for the next newest, with one log line. Text *owner*. |
 | `health` | `[{ name, ok, text }]` | Server tiles. Details *owner*. |
 
@@ -214,7 +214,10 @@ the service.
 
 ### Plan limits
 
-`usage.limits` is `{ fiveHour, sevenDay, asOf }`:
+`usage.limits` is in the owner feed only. The public feed leaves the field
+out altogether, also when the limits are known, so no percentage, reset time
+or `asOf` ever reaches a visitor's browser. In the owner feed it is
+`{ fiveHour, sevenDay, asOf }`:
 
 - `fiveHour`, `sevenDay`: `{ usedPct, resetsAt }` or `null` while unknown
   (not sent yet, or past its reset time). `usedPct` is 0–100.

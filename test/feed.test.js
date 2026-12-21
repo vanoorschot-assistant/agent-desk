@@ -518,11 +518,21 @@ test('recent agent events hide private repos in the public feed', () => {
   assert.equal(own.recent[3].text, 'started a session in link-pilot')
 })
 
-test('plan limits, until a window resets', () => {
+test('plan limits in the owner feed, until a window resets', () => {
   const limits = { fiveHour: { usedPct: 23.5, resetsAt: ago(-60) }, sevenDay: { usedPct: 61, resetsAt: ago(1) } }
-  const f = buildFeed('public', input({ agents: agentsAfter([{ kind: 'limits', session: null, at: ago(2), data: limits }]) }))
+  const f = buildFeed('owner', input({ agents: agentsAfter([{ kind: 'limits', session: null, at: ago(2), data: limits }]) }))
   assert.deepEqual(f.usage.limits, { fiveHour: limits.fiveHour, sevenDay: null, asOf: ago(2) })
-  assert.deepEqual(buildFeed('public', input({ agents: undefined })).usage.limits, { fiveHour: null, sevenDay: null, asOf: null })
+  assert.deepEqual(buildFeed('owner', input({ agents: undefined })).usage.limits, { fiveHour: null, sevenDay: null, asOf: null })
+})
+
+test('the public feed has no plan limits, also when they are known', () => {
+  const limits = { fiveHour: { usedPct: 23.5, resetsAt: ago(-60) }, sevenDay: { usedPct: 61, resetsAt: ago(-600) } }
+  const f = buildFeed('public', input({ agents: agentsAfter([{ kind: 'limits', session: null, at: ago(2), data: limits }]) }))
+  assert.equal('limits' in f.usage, false)
+  const text = JSON.stringify(f)
+  assert.doesNotMatch(text, /usedPct|resetsAt|fiveHour|sevenDay|asOf/)
+  assert.equal(text.includes(ago(-60)), false)
+  assert.equal('limits' in startingFeed(NOW).usage, false)
 })
 
 test('unknown usage is said, not guessed', () => {
@@ -536,7 +546,6 @@ test('unknown usage is said, not guessed', () => {
   }
   const none = buildFeed('public', { snapshot: null, usage: null, health: null, now: NOW })
   assert.equal(none.stats.uptime30d, null)
-  assert.deepEqual(none.usage.limits, { fiveHour: null, sevenDay: null, asOf: null })
 })
 
 test('time since', () => {
