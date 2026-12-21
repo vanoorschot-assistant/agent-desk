@@ -78,7 +78,10 @@ export function describeEvent(ev, repo, config, paShas, prs = new Map()) {
       const number = p.pull_request?.number ?? p.number
       const known = prs.get(number) ?? {}
       const pr = { ...known, ...p.pull_request }
-      const title = pr.title ?? known.title ?? ''
+      // The payload keeps the title from when the event happened; the list has
+      // the current one, so a renamed title (e.g. one that named a private
+      // repo) doesn't come back. The payload's is only for PRs the list lacks.
+      const title = known.title ?? pr.title ?? ''
       const ref = `${repo.name}#${number}`
       const withTitle = (verb) => (title ? `${verb} ${ref} — ${title}` : `${verb} ${ref}`)
       if (p.action === 'opened') {
@@ -105,8 +108,13 @@ export function describeEvent(ev, repo, config, paShas, prs = new Map()) {
       const issue = p.issue ?? {}
       const ref = `${repo.name}#${issue.number}`
       role = roleOf(by, config)
-      if (p.action === 'opened') line = show(`created ${ref} — ${issue.title ?? ''}`.trim(), 'created a task')
-      else if (p.action === 'closed') line = show(`closed ${ref}`, 'closed a task')
+      if (p.action === 'opened') {
+        // The payload's title is the one from when the issue was opened and the
+        // desk has no current one for issues: a renamed title may still name a
+        // private repo, so only the owner's line shows it.
+        const created = show(`created ${ref}`, 'created a task')
+        line = { ...created, text: issue.title ? `${created.text} — ${issue.title}` : created.text }
+      } else if (p.action === 'closed') line = show(`closed ${ref}`, 'closed a task')
       else return null
       break
     }
