@@ -288,8 +288,8 @@ test('getNewest reads the last page of a list through the Link header', async ()
 // comments and events, as readRepo reads them.
 // `alsoLabelled`: more entries of the labelled list; `calls` collects every
 // path read; `installs`: the list with the install label; `statuses`: what
-// a head commit's combined status answers.
-async function readOneIssue({ comments = [], events = [], pulls = [], alsoLabelled = [], calls = [], installs = [], statuses = () => ({ statuses: [] }) }) {
+// the list of a head commit's statuses answers; `config`: the desk's settings.
+async function readOneIssue({ comments = [], events = [], pulls = [], alsoLabelled = [], calls = [], installs = [], statuses = () => [], config = cfg }) {
   const base = '/repos/vanoorschot-dev/link-pilot'
   const gh = fakeGh([
     [`${base}/issues?state=open&labels=needs-sebastiaan`, [{ number: 905, title: 'Q', html_url: 'u905', created_at: ago(300) }, ...alsoLabelled]],
@@ -308,7 +308,7 @@ async function readOneIssue({ comments = [], events = [], pulls = [], alsoLabell
     calls.push(path)
     return read(path, owner)
   }
-  return readRepo({ get: logged(gh.get), getNewest: logged(gh.getNewest) }, 'vanoorschot-dev/link-pilot', cfg, NOW)
+  return readRepo({ get: logged(gh.get), getNewest: logged(gh.getNewest) }, 'vanoorschot-dev/link-pilot', config, NOW)
 }
 const goodLink = 'https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:b1?quick_pull=1&title=Example+task&body=Closes+%23905'
 const READY = `READY TO MERGE: ${'a'.repeat(40)} · reviewer APPROVE · security NO BLOCKERS`
@@ -360,17 +360,15 @@ test('a long question is cut for the row', async () => {
 
 test('the link to open the pull request: only the exact line below the words, only a good compare link', () => {
   const repo = { fullName: 'vanoorschot-dev/link-pilot', owner: 'vanoorschot-dev', name: 'link-pilot', private: true }
-  const at = (line) => openLinkIn(`${READY}\nOpen the pull request here\n\n${line}\nmore`, repo, BOT)
+  const at = (line) => openLinkIn(`${READY}\nOpen the pull request here\n\n${line}\nmore`, repo, BOT, 905)
   assert.deepEqual(at(goodLink), { url: goodLink, head: 'vanoorschot-assistant:b1' })
   assert.deepEqual(at(`<${goodLink}>`), { url: goodLink, head: 'vanoorschot-assistant:b1' })
   // the text above may quote the words; the last line with them counts
   const quoted = `${READY}\n\n- The hand-off says "Open the pull request here", then the link.\n\n**Open the pull request here:**\n${goodLink}\n\n1. Click the link.`
-  assert.deepEqual(openLinkIn(quoted, repo, BOT), { url: goodLink, head: 'vanoorschot-assistant:b1' })
+  assert.deepEqual(openLinkIn(quoted, repo, BOT, 905), { url: goodLink, head: 'vanoorschot-assistant:b1' })
   // a comment written in the browser has "\r\n" line ends
-  assert.deepEqual(openLinkIn(`${READY}\r\n**Open the pull request here:**\r\n${goodLink}\r\n`, repo, BOT), { url: goodLink, head: 'vanoorschot-assistant:b1' })
-  // without a query it is still the Secretary's link, as she wrote it
+  assert.deepEqual(openLinkIn(`${READY}\r\n**Open the pull request here:**\r\n${goodLink}\r\n`, repo, BOT, 905), { url: goodLink, head: 'vanoorschot-assistant:b1' })
   const bare = goodLink.split('?')[0]
-  assert.deepEqual(at(bare), { url: bare, head: 'vanoorschot-assistant:b1' })
   // text around the link, a query a browser would change, another repo, a stranger's branch, dot segments
   assert.equal(at(`Here: ${goodLink}`), null)
   assert.equal(at(`${goodLink} (draft)`), null)
@@ -380,23 +378,75 @@ test('the link to open the pull request: only the exact line below the words, on
   assert.equal(at('https://github.com/vanoorschot-dev/webserver/compare/main...vanoorschot-assistant:webserver:b2'), null)
   assert.equal(at('https://github.com/vanoorschot-dev/link-pilot/compare/master...stranger:link-pilot:b1'), null)
   assert.equal(at('https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:b1/../../../x?quick_pull=1'), null)
-  assert.equal(openLinkIn(goodLink, repo, BOT), null)
-  assert.equal(openLinkIn(null, repo, BOT), null)
-  assert.equal(openLinkIn('Open the pull request here', repo, BOT), null)
+  assert.equal(openLinkIn(goodLink, repo, BOT, 905), null)
+  assert.equal(openLinkIn(null, repo, BOT, 905), null)
+  assert.equal(openLinkIn('Open the pull request here', repo, BOT, 905), null)
 })
 
-test('the runbook step: an "Install:" line with a link into the org', () => {
+test('the link to open the pull request may only fill in the title and a description that closes this issue', () => {
+  const repo = { fullName: 'vanoorschot-dev/link-pilot', owner: 'vanoorschot-dev', name: 'link-pilot', private: true }
+  const bare = goodLink.split('?')[0]
+  const at = (query, number = 905) => openLinkIn(`${READY}\nOpen the pull request here\n${bare}${query}`, repo, BOT, number)
+  // the hand-off's own link, also with the keys in another order or a spelled-out keyword
+  assert.deepEqual(at('?quick_pull=1&title=Example+task&body=Closes+%23905'), { url: goodLink, head: 'vanoorschot-assistant:b1' })
+  assert.notEqual(at('?body=Fixes+%23905&title=Example+task'), null)
+  assert.notEqual(at('?body=resolved+vanoorschot-dev%2Flink-pilot%23905'), null)
+  // another key: it would set more than the title and description
+  assert.equal(at('?quick_pull=1&title=Example+task&body=Closes+%23905&labels=secretary'), null)
+  assert.equal(at('?quick_pull=1&template=x.md&body=Closes+%23905'), null)
+  // a key twice: which one GitHub takes is not ours to guess
+  assert.equal(at('?title=Example+task&body=Closes+%23905&body=Closes+%23999'), null)
+  // the first closing reference is another issue, or another repo's
+  assert.equal(at('?quick_pull=1&title=Example+task&body=Closes+%23999', 901), null)
+  assert.equal(at('?quick_pull=1&body=Closes+%23999%0ACloses+%23905'), null)
+  assert.equal(at('?quick_pull=1&body=Closes+vanoorschot-dev%2Fwebserver%23905'), null)
+  // no description that closes it, or no query at all
+  assert.equal(at('?quick_pull=1&title=Example+task&body=See+%23905'), null)
+  assert.equal(at('?quick_pull=1&title=Example+task'), null)
+  assert.equal(at(''), null)
+})
+
+test('the runbook step: an "Install:" line with a file on the default branch of a watched repo', () => {
   const step = 'https://github.com/vanoorschot-dev/link-pilot/blob/master/docs/runbook.md#step-3'
-  assert.equal(runbookIn(`${READY}\nInstall: ${step}\n`), step)
-  assert.equal(runbookIn(`${READY}\r\nInstall: ${step}\r\nmore`), step)
-  assert.equal(runbookIn(`**Install:** <${step}>`), step)
-  assert.equal(runbookIn(`Install: ${step} (step 3)`), null)
-  assert.equal(runbookIn('Install: https://github.com/stranger/x/blob/main/run.md'), null)
-  assert.equal(runbookIn('Install: https://evil.test/vanoorschot-dev/x'), null)
-  assert.equal(runbookIn('Install: http://github.com/vanoorschot-dev/x/blob/main/run.md'), null)
-  assert.equal(runbookIn('Install: https://github.com/vanoorschot-dev/x/../../stranger/y'), null)
-  assert.equal(runbookIn(`See ${step}`), null)
-  assert.equal(runbookIn(null), null)
+  assert.equal(runbookIn(`${READY}\nInstall: ${step}\n`, cfg), step)
+  assert.equal(runbookIn(`${READY}\r\nInstall: ${step}\r\nmore`, cfg), step)
+  assert.equal(runbookIn(`**Install:** <${step}>`, cfg), step)
+  assert.equal(runbookIn('Install: https://github.com/vanoorschot-dev/link-pilot/blob/master/docs/runbook.md', cfg), 'https://github.com/vanoorschot-dev/link-pilot/blob/master/docs/runbook.md')
+  // a repo with another default branch: that branch, not master
+  const withWebserver = { ...cfg, repos: [...cfg.repos, 'vanoorschot-dev/webserver'] }
+  const onMain = 'https://github.com/vanoorschot-dev/webserver/blob/main/docs/runbook.md#step-1'
+  assert.equal(runbookIn(`Install: ${onMain}`, withWebserver), onMain)
+  assert.equal(runbookIn('Install: https://github.com/vanoorschot-dev/webserver/blob/master/docs/runbook.md', withWebserver), null)
+  const rejected = [
+    // a commit (a fork's commits show under the org's address too), another branch
+    `https://github.com/vanoorschot-dev/link-pilot/blob/${'c'.repeat(40)}/docs/runbook.md`,
+    'https://github.com/vanoorschot-dev/link-pilot/blob/desk-next-step/docs/runbook.md',
+    'https://github.com/vanoorschot-dev/link-pilot/blob/Master/docs/runbook.md',
+    // not a file on a branch: a compare page, an issue, the raw view, the repo itself
+    'https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:b1',
+    'https://github.com/vanoorschot-dev/link-pilot/issues/905',
+    'https://github.com/vanoorschot-dev/link-pilot/raw/master/docs/runbook.md',
+    'https://github.com/vanoorschot-dev/link-pilot/blob/master/',
+    'https://github.com/vanoorschot-dev/link-pilot/blob/master//runbook.md',
+    'https://github.com/vanoorschot-dev/link-pilot',
+    // a repo the desk doesn't watch, someone else's, look-alikes
+    'https://github.com/vanoorschot-dev/other/blob/master/docs/runbook.md',
+    'https://github.com/stranger/link-pilot/blob/master/docs/runbook.md',
+    'https://github.com/vanoorschot-dev-x/link-pilot/blob/master/docs/runbook.md',
+    'https://github.com/vanoorschot-dev/link-pilot-x/blob/master/docs/runbook.md',
+    'https://github.com/vanoorschot-dev/link-pilot.git/blob/master/docs/runbook.md',
+    'https://evil.test/vanoorschot-dev/link-pilot/blob/master/docs/runbook.md',
+    'http://github.com/vanoorschot-dev/link-pilot/blob/master/docs/runbook.md',
+    // a query, dot segments (encoded too)
+    'https://github.com/vanoorschot-dev/link-pilot/blob/master/docs/runbook.md?plain=1',
+    'https://github.com/vanoorschot-dev/link-pilot/blob/master/docs/runbook.md?',
+    'https://github.com/vanoorschot-dev/x/../link-pilot/blob/master/docs/runbook.md',
+    'https://github.com/vanoorschot-dev/link-pilot/blob/master/%2e%2e/%2e%2e/stranger/y'
+  ]
+  for (const link of rejected) assert.equal(runbookIn(`Install: ${link}`, cfg), null, link)
+  assert.equal(runbookIn(`Install: ${step} (step 3)`, cfg), null)
+  assert.equal(runbookIn(`See ${step}`, cfg), null)
+  assert.equal(runbookIn(null, cfg), null)
 })
 
 test('long runs of empty lines or spaces do not make the hand-off search slow', () => {
@@ -404,8 +454,8 @@ test('long runs of empty lines or spaces do not make the hand-off search slow', 
   const start = performance.now()
   for (const filler of ['\n', ' ', '\t', '\r\n']) {
     const body = `Open the pull request here${filler.repeat(5000)}Install:${filler.repeat(5000)}x`
-    assert.equal(runbookIn(body), null)
-    assert.equal(openLinkIn(body, repo, BOT), null)
+    assert.equal(runbookIn(body, cfg), null)
+    assert.equal(openLinkIn(body, repo, BOT, 905), null)
   }
   assert.ok(performance.now() - start < 100)
 })
@@ -429,25 +479,50 @@ const SHA = 'b'.repeat(40)
 const botPr = { number: 912, state: 'open', title: 'T', html_url: 'u912', created_at: ago(9), updated_at: ago(9), draft: false, body: 'Closes #905', user: { login: 'vanoorschot-assistant' }, head: { label: 'vanoorschot-assistant:b1', sha: SHA, repo: { owner: { login: 'vanoorschot-assistant' } } } }
 const prOf = (r) => r.conversations.find((c) => c.number === 912)
 
+// A commit status as GitHub's list of statuses gives it, set by the gate's
+// workflow unless `creator` says otherwise.
+const status = (context, state, description, creator = 'github-actions[bot]') => ({ context, state, description, creator: { login: creator } })
+// The Merge rows readRepo's result gives.
+const mergeRows = (r) => nextSteps([r]).lines.filter((l) => l.action === 'merge')
+
 test("the review gate is read from the pull request's head commit", async () => {
   const seen = []
   const statuses = (path) => {
     seen.push(path)
-    return { state: 'failure', statuses: [{ context: 'ci', state: 'success', description: 'ok' }, { context: 'review-gate', state: 'success', description: 'handed off on #905 for bbbbbbb' }] }
+    // newest first: the newest review-gate status counts
+    return [status('ci', 'success', 'ok'), status('review-gate', 'success', 'handed off on #905 for bbbbbbb'), status('review-gate', 'failure', 'no hand-off yet')]
   }
   const r = await readOneIssue({ pulls: [botPr], statuses })
   assert.deepEqual(prOf(r).gate, { state: 'success', reason: 'handed off on #905 for bbbbbbb' })
-  assert.deepEqual(seen, [`/repos/vanoorschot-dev/link-pilot/commits/${SHA}/status`])
+  assert.deepEqual(seen, [`/repos/vanoorschot-dev/link-pilot/commits/${SHA}/statuses?per_page=100`])
+  assert.deepEqual(mergeRows(r).map((l) => l.item.number), [912])
 })
 
 test('no review-gate status, or one GitHub refuses to show', async () => {
-  const missing = await readOneIssue({ pulls: [botPr], statuses: () => ({ statuses: [{ context: 'ci', state: 'success' }] }) })
+  const missing = await readOneIssue({ pulls: [botPr], statuses: () => [status('ci', 'success', 'ok')] })
   assert.deepEqual(prOf(missing).gate, { state: 'missing', reason: 'no review-gate status yet' })
   const refused = await readOneIssue({ pulls: [botPr], statuses: () => { throw new Error('GitHub /x answered 403') } })
   assert.deepEqual(prOf(refused).gate, { state: 'unread', reason: 'review-gate could not be read (GitHub /x answered 403)' })
   // pending, with its description
-  const pending = await readOneIssue({ pulls: [botPr], statuses: () => ({ statuses: [{ context: 'review-gate', state: 'pending', description: 'checking…' }] }) })
+  const pending = await readOneIssue({ pulls: [botPr], statuses: () => [status('review-gate', 'pending', 'checking…')] })
   assert.deepEqual(prOf(pending).gate, { state: 'pending', reason: 'checking…' })
+})
+
+test('a review-gate status set by anyone but the workflow does not count', async () => {
+  // Anyone with write access can set a status with that name.
+  const forged = await readOneIssue({ pulls: [botPr], statuses: () => [status('review-gate', 'success', 'looks fine', 'stranger'), status('review-gate', 'failure', 'no hand-off yet')] })
+  assert.deepEqual(prOf(forged).gate, { state: 'failure', reason: 'no hand-off yet' })
+  const only = await readOneIssue({ pulls: [botPr], statuses: () => [status('review-gate', 'success', 'looks fine', 'SebastiaanvanOorschot'), { context: 'review-gate', state: 'success' }] })
+  assert.deepEqual(prOf(only).gate, { state: 'missing', reason: 'no review-gate status yet' })
+  assert.deepEqual(mergeRows(only), [])
+})
+
+test('in a repo without the review gate, a green status makes no Merge row', async () => {
+  const calls = []
+  const r = await readOneIssue({ pulls: [botPr], calls, statuses: () => [status('review-gate', 'success', 'handed off')], config: { ...cfg, gateRepos: ['vanoorschot-dev/assistant'] } })
+  assert.equal(prOf(r).gate, null)
+  assert.ok(!calls.some((p) => p.includes('/statuses')))
+  assert.deepEqual(mergeRows(r), [])
 })
 
 test('items with the install label whose change is in, with the runbook step from the bot', async () => {

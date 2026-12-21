@@ -221,13 +221,30 @@ const OPEN_HERE = /open the pull request here/i
 // A query as a URL encoder writes it (title=…&body=Closes+%2312): no spaces,
 // quotes or angle brackets.
 const PLAIN_QUERY = /^\?[A-Za-z0-9_.~%+=&-]*$/
+// The query keys GitHub's compare page reads to fill in a new pull request
+// that the hand-off may use. Any other (labels, assignees, a template) would
+// set more than the title and description.
+// Docs: https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/proposing-changes-to-your-work-with-pull-requests/using-query-parameters-to-create-a-pull-request
+const OPEN_KEYS = new Set(['quick_pull', 'title', 'body'])
 
-// The link the Secretary gave to open the pull request, exactly as she wrote
-// it, with its query (title and description) and all. It counts only when
-// its part before the "?" is a compare link that compareLinkIn accepts as a
-// whole, and the rest is a plain query. Anything else gives null: no button
-// is better than a link the desk made up itself.
-export function openLinkIn(body, repo, botLogin) {
+// Whether a query holds only OPEN_KEYS, each at most once, and the first
+// closing reference in its decoded body is issue `number` of this repo: the
+// one the review gate will read.
+function opensThisIssue(query, repo, number) {
+  const params = new URLSearchParams(query)
+  const keys = [...params.keys()]
+  if (keys.some((k) => !OPEN_KEYS.has(k)) || new Set(keys).size !== keys.length) return false
+  return closedBy(params.get('body'), repo)[0] === itemKey(repo.fullName, number)
+}
+
+// The link the Secretary gave to open the pull request for issue `number`,
+// exactly as she wrote it, with its query (title and description) and all.
+// It counts only when its part before the "?" is a compare link that
+// compareLinkIn accepts as a whole, and the rest is a plain query that only
+// fills in the title and a description that closes this issue first.
+// Anything else gives null: no button is better than a link the desk made up
+// itself.
+export function openLinkIn(body, repo, botLogin, number) {
   const lines = searchable(body).split('\n')
   const at = lines.findLastIndex((l) => OPEN_HERE.test(l))
   if (at < 0) return null
@@ -235,30 +252,44 @@ export function openLinkIn(body, repo, botLogin) {
   const q = link.indexOf('?')
   const [path, query] = q < 0 ? [link, ''] : [link.slice(0, q), link.slice(q)]
   const compare = compareLinkIn(path, repo, botLogin)
-  if (!compare || compare.url !== path || (query && !PLAIN_QUERY.test(query))) return null
+  if (!compare || compare.url !== path || !PLAIN_QUERY.test(query) || !opensThisIssue(query, repo, number)) return null
   if (new URL(link).href !== link) return null
   return { url: link, head: compare.head }
 }
 
-// The compare link of a hand-off: `{ url, head }`, with both null when the
-// hand-off has a compare link but not a good one below "Open the pull
-// request here"; null when it has none at all.
-function handOffCompare(body, repo, botLogin) {
+// The compare link of a hand-off on issue `number`: `{ url, head }`, with
+// both null when the hand-off has a compare link but not a good one below
+// "Open the pull request here"; null when it has none at all.
+function handOffCompare(body, repo, botLogin, number) {
   if (!ANY_COMPARE_LINK.test(searchable(body))) return null
-  return openLinkIn(body, repo, botLogin) ?? { url: null, head: null }
+  return openLinkIn(body, repo, botLogin, number) ?? { url: null, head: null }
 }
 
 // "Install: <link>" on a line of its own: the runbook step for a change that
-// must be installed on a VM. Only a link into the org's own repos counts, and
-// only as written (a "." or ".." segment would make it another address).
-// Spaces and tabs only, not \s: that would run across lines and make a long
-// run of empty lines slow to search. A line may end in "\r\n".
+// must be installed on a VM. Spaces and tabs only, not \s: that would run
+// across lines and make a long run of empty lines slow to search. A line may
+// end in "\r\n".
 const INSTALL_LINE = /^[ \t]*(?:\*\*)?Install:(?:\*\*)?[ \t]+<?(https:\/\/github\.com\/\S+?)>?[ \t\r]*$/im
-export function runbookIn(body) {
+
+// The branch a watched repo merges into: what Sebastiaan reviewed.
+export const defaultBranch = (fullName, config) => config.defaultBranches[fullName.toLowerCase()] ?? 'master'
+
+// The runbook step of an "Install:" line, only when it is a file on the
+// default branch of one of the org's watched repos:
+// https://github.com/<org>/<repo>/blob/<default branch>/<path>[#anchor].
+// GitHub also shows a fork's commits, and other branches, under the org's
+// address, so a sha or another branch could be text nobody reviewed, and
+// Sebastiaan runs this step with sudo. Only as written: a "." or ".."
+// segment, or a query, would make it another page.
+export function runbookIn(body, config) {
   const link = searchable(body).match(INSTALL_LINE)?.[1]
   if (!link || !URL.canParse(link)) return null
   const url = new URL(link)
-  return url.href === link && url.pathname.toLowerCase().startsWith(`/${COMPARE_OWNER}/`) ? link : null
+  if (url.href !== link || link.includes('?')) return null
+  const [, owner, name, blob, branch, ...path] = url.pathname.split('/')
+  const watched = config.repos.find((r) => r.toLowerCase() === `${owner}/${name}`.toLowerCase())
+  const onDefault = watched && owner.toLowerCase() === COMPARE_OWNER && blob === 'blob' && branch === defaultBranch(watched, config)
+  return onDefault && path.length && path.every(Boolean) ? link : null
 }
 
 // "owner:branch" of a pull request's head, the owner in lower case, as
@@ -289,25 +320,34 @@ function commentsPath(base, number, now) {
 // When a label was last set, from an item's events; null if not among them.
 const labelTime = (events, label) => newest(events.filter((e) => e.event === 'labeled' && e.label?.name === label).map((e) => e.created_at))
 
-// The commit status the review gate sets on a pull request's head commit.
+// The commit status the review gate sets on a pull request's head commit,
+// from its workflow: anyone with write access can set a status of that name,
+// so only the workflow's own counts.
 const GATE = 'review-gate'
+const GATE_CREATOR = 'github-actions[bot]'
 const FULL_SHA = /^[0-9a-f]{40}$/
 
 // The review gate on a commit: `{ state, reason }`, with GitHub's states
 // (`success`, `failure`, `pending`, `error`) and the status's description as
 // the reason; `missing` when the gate set nothing, `unread` when GitHub
-// didn't answer. Needs the repository permission Commit statuses: Read.
-// Docs: https://docs.github.com/rest/commits/statuses#get-the-combined-status-for-a-specific-reference
+// didn't answer. Read from the list of statuses, newest first, because only
+// that list says who set each one. Needs the repository permission Commit
+// statuses: Read.
+// Docs: https://docs.github.com/rest/commits/statuses#list-commit-statuses-for-a-reference
 async function readGate(gh, base, owner, sha) {
   if (!FULL_SHA.test(sha ?? '')) return { state: 'missing', reason: 'head commit unknown' }
   try {
-    const combined = await gh.get(`${base}/commits/${sha}/status`, owner)
-    const status = (combined.statuses ?? []).find((s) => s.context === GATE)
+    const statuses = await gh.get(`${base}/commits/${sha}/statuses?per_page=100`, owner)
+    const status = statuses.find((s) => s.context === GATE && sameLogin(s.creator?.login, GATE_CREATOR))
     return status ? { state: status.state, reason: status.description ?? '' } : { state: 'missing', reason: 'no review-gate status yet' }
   } catch (e) {
     return { state: 'unread', reason: `review-gate could not be read (${e.message})` }
   }
 }
+
+// Whether the review gate runs in a repo. Elsewhere a pull request never
+// gets a Merge row, whatever status it has.
+const gateRuns = (fullName, config) => config.gateRepos.some((r) => r.toLowerCase() === fullName.toLowerCase())
 
 // What one open issue or pull request's conversation says: when the label
 // was last set, the bot's newest comment (a question, or her hand-off with
@@ -324,7 +364,7 @@ async function readConversation(gh, base, owner, item, repo, config, now) {
     item.labelled ? gh.getNewest(`${base}/issues/${item.number}/events?per_page=100`, owner) : [],
     gh.getNewest(commentsPath(base, item.number, now), owner),
     item.kind === 'pr' ? gh.getNewest(`${base}/pulls/${item.number}/reviews?per_page=100`, owner) : [],
-    item.kind === 'pr' && item.fromTeam ? readGate(gh, base, owner, item.headSha) : null
+    item.kind === 'pr' && item.fromTeam && gateRuns(repo.fullName, config) ? readGate(gh, base, owner, item.headSha) : null
   ])
   // Only her newest comment counts: once she asks something after a
   // hand-off, the hand-off and its link are no longer the next step.
@@ -336,7 +376,7 @@ async function readConversation(gh, base, owner, item, repo, config, now) {
     botCommentUrl: botComment?.html_url ?? null,
     botFirstLine: botComment ? cutTo(firstLine(botComment.body), LINE_LENGTH) : null,
     handedOff,
-    compare: handedOff ? handOffCompare(botComment.body, repo, config.assistantLogin) : null,
+    compare: handedOff ? handOffCompare(botComment.body, repo, config.assistantLogin, item.number) : null,
     gate,
     ownerAnsweredAt: newest([
       ...comments.filter((c) => sameLogin(c.user?.login, config.ownerLogin)).map((c) => c.created_at),
@@ -390,7 +430,7 @@ async function readInstalls(gh, base, owner, config, now) {
         gh.getNewest(`${base}/issues/${i.number}/events?per_page=100`, owner),
         gh.getNewest(commentsPath(base, i.number, now), owner)
       ])
-      const withRunbook = comments.filter((c) => sameLogin(c.user?.login, config.assistantLogin) && runbookIn(c.body)).at(-1)
+      const withRunbook = comments.filter((c) => sameLogin(c.user?.login, config.assistantLogin) && runbookIn(c.body, config)).at(-1)
       return {
         kind: i.pull_request ? 'pr' : 'issue',
         number: i.number,
@@ -398,7 +438,7 @@ async function readInstalls(gh, base, owner, config, now) {
         url: i.html_url,
         createdAt: i.created_at,
         labelAt: labelTime(events, config.installLabel),
-        runbook: withRunbook ? runbookIn(withRunbook.body) : null
+        runbook: withRunbook ? runbookIn(withRunbook.body, config) : null
       }
     })
   )

@@ -201,7 +201,7 @@ function liveCollector(gh, log, repos = LIVE_REPOS, board = null) {
   const events = createEventStore()
   events.apply({ kind: 'subagent_start', session: 's1', agentType: 'worker', repo: 'vanoorschot-dev/webserver', at: ago(3), data: {} })
   events.apply({ kind: 'subagent_stop', session: 's1', agentType: 'worker', repo: 'vanoorschot-dev/webserver', at: ago(2), data: {} })
-  const config = testConfig({ repos, timeZone: 'Europe/Amsterdam', board })
+  const config = testConfig({ repos, timeZone: 'Europe/Amsterdam', board, gateRepos: ['vanoorschot-dev/assistant'] })
   return createCollector({ config, gh, usage: { get: () => usageReport() }, events, log })
 }
 
@@ -222,8 +222,9 @@ test('from empty, a desk like the live one gives a public feed without private n
   ])
   assert.equal(owner.waiting[0].url, openLink('webserver', 'route', 911))
   assert.doesNotMatch(JSON.stringify(pub), /quick_pull|compare|webserver|link-pilot/)
-  // the Secretary's pull requests without a gate are hers, in the owner feed only
-  assert.deepEqual(owner.fixing.map((f) => f.text), ['fixing PR assistant#902: head commit unknown', 'fixing PR agent-desk#10: head commit unknown'])
+  // the Secretary's pull requests without a gate are hers, in the owner feed only;
+  // agent-desk has no review gate, so its status isn't even read
+  assert.deepEqual(owner.fixing.map((f) => f.text), ['fixing PR assistant#902: head commit unknown', 'fixing PR agent-desk#10: no review-gate status yet'])
   assert.deepEqual(pub.fixing, [])
   assert.match(owner.map.agents.find((a) => a.id === 'assistant').status, /^queued: your comment on assistant#901/)
   assert.equal(pub.stats.waiting, 3)

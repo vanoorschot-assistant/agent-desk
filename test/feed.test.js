@@ -263,7 +263,8 @@ test('every kind of next step, with its button and link', () => {
   inp.snapshot.board = [card]
   const f = buildFeed('owner', inp)
   assert.deepEqual(f.waiting, [
-    { kind: 'merge', title: 'Merge PR link-pilot#904 — Fix it', meta: 'review-gate green · closes link-pilot#903', at: ago(20), url: 'u4', action: 'Merge' },
+    // green only says the hand-off was written: the meta sends him to the verdicts
+    { kind: 'merge', title: 'Merge PR link-pilot#904 — Fix it', meta: 'review-gate green · check the verdicts on link-pilot#903 first · closes link-pilot#903', at: ago(20), url: 'u4', action: 'Merge' },
     // the link from the hand-off, not rebuilt: with its title and Closes
     { kind: 'open', title: 'Open the pull request for link-pilot#901 — Make a PR', meta: 'handed off, no pull request yet', at: ago(50), url: compare.url, action: 'Open PR' },
     { kind: 'answer', title: 'Answer link-pilot#902 — Which port should the service use?', meta: 'A question', at: ago(40), url: 'c2', action: 'Answer' },
@@ -305,8 +306,16 @@ test('no link in the hand-off or no runbook step: the row has no button', () => 
 })
 
 test('a green draft says to mark it ready first', () => {
-  const f = buildFeed('owner', waitingInput([conversation({ kind: 'pr', number: 904, title: 'Fix it', draft: true, gate: gate('success') })]))
-  assert.equal(f.waiting[0].meta, 'review-gate green · a draft: click Ready for review, then merge')
+  const f = buildFeed('owner', waitingInput([conversation({ kind: 'pr', number: 904, title: 'Fix it', draft: true, closes: ['vanoorschot-dev/link-pilot#903'], gate: gate('success') })]))
+  assert.equal(f.waiting[0].meta, 'review-gate green · check the verdicts on link-pilot#903 first · a draft: click Ready for review, then merge')
+})
+
+test('a green pull request without a closing reference: the verdicts are on the pull request', () => {
+  const f = buildFeed('owner', waitingInput([conversation({ kind: 'pr', number: 904, title: 'Fix it', gate: gate('success') })]))
+  assert.equal(f.waiting[0].meta, 'review-gate green · check the verdicts on the pull request first')
+  // an issue in its own repo keeps the repo's name as written
+  const own = buildFeed('owner', waitingInput([], [conversation({ kind: 'pr', number: 8, closes: ['sebastiaanvanoorschot/hobbyhub#7'], gate: gate('success') })]))
+  assert.equal(own.waiting[0].meta, 'review-gate green · check the verdicts on HobbyHub#7 first')
 })
 
 test("a red gate is the Secretary's to fix, in the owner feed only", () => {
@@ -377,7 +386,7 @@ test('an issue together with its pull request is one line', () => {
   const f = buildFeed('owner', inp)
   assert.equal(f.waiting.length, 1)
   assert.equal(f.waiting[0].title, 'Merge PR HobbyHub#8 — Example fix')
-  assert.equal(f.waiting[0].meta, 'review-gate green · closes link-pilot#951')
+  assert.equal(f.waiting[0].meta, 'review-gate green · check the verdicts on link-pilot#951 first · closes link-pilot#951')
 })
 
 test('a pull request that closes two waiting issues names both', () => {
@@ -387,7 +396,8 @@ test('a pull request that closes two waiting issues names both', () => {
     conversation({ kind: 'pr', number: 908, title: 'Both', url: 'u8', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#951', 'vanoorschot-dev/link-pilot#952'], gate: gate('success') })
   ]))
   assert.equal(f.waiting.length, 1)
-  assert.equal(f.waiting[0].meta, 'review-gate green · closes link-pilot#951, link-pilot#952')
+  // the gate reads the first closing reference: its issue has the verdicts
+  assert.equal(f.waiting[0].meta, 'review-gate green · check the verdicts on link-pilot#951 first · closes link-pilot#951, link-pilot#952')
 })
 
 test('more than five waiting items: the feed says how many are not shown', () => {

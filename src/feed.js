@@ -49,12 +49,23 @@ function secretaryTile(assistant, { lastRunResult, queue }, now) {
 
 const ref = (item) => `${item.repo.name}#${item.number}`
 
+// Where a green pull request's verdicts are: the issue of its first closing
+// reference, the one the review gate reads; without one, the pull request.
+// A green gate only says a hand-off was written, not what the verdicts say.
+function verdictsOn(pr) {
+  const key = pr.closes[0]
+  if (!key) return 'the pull request'
+  const [fullName, number] = key.split('#')
+  const name = fullName === pr.repo.fullName.toLowerCase() ? pr.repo.name : fullName.split('/').pop()
+  return `${name}#${number}`
+}
+
 // The row of each next step. A step without a link has no button
 // (`url` and `action` null): the desk never makes a link up itself.
 const STEPS = {
   merge: (item) => ({
     title: `Merge PR ${ref(item)} — ${item.title}`,
-    meta: item.draft ? 'review-gate green · a draft: click Ready for review, then merge' : 'review-gate green',
+    meta: `review-gate green · check the verdicts on ${verdictsOn(item)} first${item.draft ? ' · a draft: click Ready for review, then merge' : ''}`,
     url: item.url,
     action: 'Merge'
   }),

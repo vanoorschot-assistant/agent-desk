@@ -20,6 +20,17 @@ function timeZone(value) {
   return value
 }
 
+// "owner/name:branch,…" as a map from the lower-case repo name to its branch.
+function branches(value) {
+  return Object.fromEntries(
+    list(value).map((pair) => {
+      const i = pair.lastIndexOf(':')
+      if (i < 1 || i === pair.length - 1) throw new Error(`DEFAULT_BRANCHES ${pair} is not owner/name:branch`)
+      return [pair.slice(0, i).toLowerCase(), pair.slice(i + 1)]
+    })
+  )
+}
+
 // "org/number" of the organization's project board, or no board when empty.
 function board(value) {
   if (!value) return null
@@ -58,6 +69,12 @@ export function loadConfig(env = process.env) {
     waitingLabel: env.WAITING_LABEL ?? 'needs-sebastiaan',
     // A merged change that Sebastiaan still has to install on a VM.
     installLabel: env.INSTALL_LABEL ?? 'needs-install',
+    // The branch each watched repo merges into, where not `master`. A
+    // runbook link counts only on that branch: what Sebastiaan reviewed.
+    defaultBranches: branches(env.DEFAULT_BRANCHES ?? 'vanoorschot-dev/webserver:main'),
+    // The repos where the review-gate workflow runs. Only there does a green
+    // `review-gate` status make a Merge row.
+    gateRepos: list(env.GATE_REPOS ?? 'vanoorschot-dev/assistant'),
     // The board whose Backlog tells him which card to drag to Ready next.
     // Reading it needs the organization permission Projects: Read.
     board: board(env.BOARD ?? 'vanoorschot-dev/1'),

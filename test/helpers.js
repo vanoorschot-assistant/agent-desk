@@ -15,6 +15,9 @@ export function testConfig(over = {}) {
     paEmails: ['noreply@anthropic.com'],
     waitingLabel: 'needs-sebastiaan',
     installLabel: 'needs-install',
+    defaultBranches: { 'vanoorschot-dev/webserver': 'main' },
+    // the gate's tests use link-pilot
+    gateRepos: ['vanoorschot-dev/link-pilot'],
     board: null,
     healthchecksKey: '',
     healthchecksUrl: 'https://hc.test',
