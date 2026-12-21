@@ -19,12 +19,12 @@ function input(over = {}) {
     closedIssues7d: 1,
     activity: [{ at: ago(5), role: 'assistant', who: 'assistant', text: 'pushed 2 commits to link-pilot/fix', publicText: 'pushed 2 commits · private repo', private: true }],
     openTasks: [
-      { kind: 'pr', number: 9, title: 'A rather long secret title for the task', url: 'u9', by: 'vanoorschot-assistant', updatedAt: ago(4), draft: false },
-      { kind: 'issue', number: 5, title: 'Question', url: 'u5', by: 'vanoorschot-assistant', updatedAt: ago(9), draft: false }
+      { kind: 'pr', number: 909, title: 'A rather long secret title for the task', url: 'u9', by: 'vanoorschot-assistant', updatedAt: ago(4), draft: false },
+      { kind: 'issue', number: 905, title: 'Question', url: 'u5', by: 'vanoorschot-assistant', updatedAt: ago(9), draft: false }
     ],
     conversations: [
-      conversation({ kind: 'pr', number: 9, title: 'A rather long secret title for the task', url: 'u9', createdAt: ago(10), labelled: true, labelAt: ago(4) }),
-      conversation({ number: 5, title: 'Question', url: 'u5', labelled: true, labelAt: ago(9), botCommentUrl: 'u5#c1' })
+      conversation({ kind: 'pr', number: 909, title: 'A rather long secret title for the task', url: 'u9', createdAt: ago(10), labelled: true, labelAt: ago(4) }),
+      conversation({ number: 905, title: 'Question', url: 'u5', labelled: true, labelAt: ago(9), botCommentUrl: 'u5#c1' })
     ],
     builder: { running: false, lastRunAt: ago(90) }
   })
@@ -62,14 +62,14 @@ test('owner feed has the details', () => {
   const f = buildFeed('owner', input())
   assert.equal(f.viewer, 'owner')
   assert.equal(f.status.state, 'working')
-  assert.equal(f.status.text, 'working on link-pilot#9')
+  assert.equal(f.status.text, 'working on link-pilot#909')
   assert.equal(f.stats.tasksDone7d, 4)
   assert.equal(f.stats.prsMerged7d, 3)
   assert.equal(f.stats.waiting, 2)
   assert.equal(f.stats.uptime30d, 97)
   assert.deepEqual(f.waiting, [
-    { title: 'Answer link-pilot#5 — Question', meta: 'the agents need your answer', at: ago(9), url: 'u5#c1', action: 'Answer' },
-    { title: 'Review and merge link-pilot#9 — A rather long secret title for the task', meta: 'pull request ready', at: ago(4), url: 'u9', action: 'Review PR' }
+    { title: 'Answer link-pilot#905 — Question', meta: 'the agents need your answer', at: ago(9), url: 'u5#c1', action: 'Answer' },
+    { title: 'Review and merge link-pilot#909 — A rather long secret title for the task', meta: 'pull request ready', at: ago(4), url: 'u9', action: 'Review PR' }
   ])
   assert.equal(f.waitingNotShown, 0)
   assert.equal(f.activity[0].text, 'pushed 2 commits to link-pilot/fix')
@@ -249,16 +249,16 @@ const compare = { url: 'https://github.com/vanoorschot-dev/link-pilot/compare/ma
 
 test('the three kinds of waiting items, with their buttons and links', () => {
   const inp = waitingInput([
-    conversation({ number: 1, title: 'Make a PR', labelled: true, labelAt: ago(50), compare, botCommentUrl: 'c1' }),
-    conversation({ number: 2, title: 'A question', labelled: true, labelAt: ago(40), botCommentUrl: 'c2' }),
-    conversation({ number: 3, title: 'The fix', labelled: true, labelAt: ago(30), createdAt: ago(70) }),
-    conversation({ kind: 'pr', number: 4, title: 'Fix it', url: 'u4', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#3'] })
+    conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), compare, botCommentUrl: 'c1' }),
+    conversation({ number: 902, title: 'A question', labelled: true, labelAt: ago(40), botCommentUrl: 'c2' }),
+    conversation({ number: 903, title: 'The fix', labelled: true, labelAt: ago(30), createdAt: ago(70) }),
+    conversation({ kind: 'pr', number: 904, title: 'Fix it', url: 'u4', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#903'] })
   ])
   const f = buildFeed('owner', inp)
   assert.deepEqual(f.waiting, [
-    { title: 'Open the pull request for link-pilot#1 — Make a PR', meta: 'the branch is ready, no pull request yet', at: ago(50), url: compare.url, action: 'Open PR' },
-    { title: 'Answer link-pilot#2 — A question', meta: 'the agents need your answer', at: ago(40), url: 'c2', action: 'Answer' },
-    { title: 'Review and merge link-pilot#4 — Fix it', meta: 'pull request ready · closes link-pilot#3', at: ago(20), url: 'u4', action: 'Review PR' }
+    { title: 'Open the pull request for link-pilot#901 — Make a PR', meta: 'the branch is ready, no pull request yet', at: ago(50), url: compare.url, action: 'Open PR' },
+    { title: 'Answer link-pilot#902 — A question', meta: 'the agents need your answer', at: ago(40), url: 'c2', action: 'Answer' },
+    { title: 'Review and merge link-pilot#904 — Fix it', meta: 'pull request ready · closes link-pilot#903', at: ago(20), url: 'u4', action: 'Review PR' }
   ])
   assert.equal(f.stats.waiting, 3)
   assert.equal(agent(f, 'me').status, '3 waiting')
@@ -271,17 +271,17 @@ test('the three kinds of waiting items, with their buttons and links', () => {
 })
 
 test('an open pull request without the label is not shown', () => {
-  const f = buildFeed('owner', waitingInput([conversation({ kind: 'pr', number: 63, createdAt: ago(10) })]))
+  const f = buildFeed('owner', waitingInput([conversation({ kind: 'pr', number: 963, createdAt: ago(10) })]))
   assert.deepEqual(f.waiting, [])
   assert.equal(f.stats.waiting, 0)
 })
 
 test('an answer by Sebastiaan after the label: not shown, the Secretary is queued', () => {
-  // He answered on #52 at 01:07 Amsterdam time, after the label.
+  // He answered on #952 at 01:07 Amsterdam time, after the label.
   const answeredAt = '2026-12-16T00:07:00.000Z'
   const inp = waitingInput([
-    conversation({ number: 52, labelled: true, labelAt: '2026-12-15T23:00:00.000Z', ownerAnsweredAt: answeredAt }),
-    conversation({ kind: 'pr', number: 63, createdAt: '2026-12-15T22:00:00.000Z', closes: ['vanoorschot-dev/link-pilot#52'] })
+    conversation({ number: 952, labelled: true, labelAt: '2026-12-15T23:00:00.000Z', ownerAnsweredAt: answeredAt }),
+    conversation({ kind: 'pr', number: 963, createdAt: '2026-12-15T22:00:00.000Z', closes: ['vanoorschot-dev/link-pilot#952'] })
   ])
   // The doorbell run of the day before went stale: queued wins over stale.
   inp.agents = agentsAfter([rang(ago(60 * 12))])
@@ -292,39 +292,39 @@ test('an answer by Sebastiaan after the label: not shown, the Secretary is queue
   // a state the page already knows; the queue is in the status line
   assert.equal(secretary.state, 'idle')
   assert.equal(secretary.since, answeredAt)
-  assert.equal(secretary.status, 'queued: your comment on link-pilot#52 (01:07), starts at the next doorbell run')
+  assert.equal(secretary.status, 'queued: your comment on link-pilot#952 (01:07), starts at the next doorbell run')
 
   const pub = buildFeed('public', inp)
   assert.equal(agent(pub, 'assistant').status, 'queued: an answer from Sebastiaan, starts at the next doorbell run')
   // when he answered is owner-only too
   assert.equal(agent(pub, 'assistant').since, null)
   assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
-  assert.doesNotMatch(JSON.stringify(pub), /link-pilot|#52/)
+  assert.doesNotMatch(JSON.stringify(pub), /link-pilot|#952/)
 })
 
 test('an issue together with its pull request is one line', () => {
   const inp = waitingInput(
-    [conversation({ number: 51, title: 'Desk words', labelled: true, labelAt: ago(90) })],
-    [conversation({ kind: 'pr', number: 8, title: 'Plain words', url: 'u8', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#51'] })]
+    [conversation({ number: 951, title: 'Example task', labelled: true, labelAt: ago(90) })],
+    [conversation({ kind: 'pr', number: 8, title: 'Example fix', url: 'u8', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#951'] })]
   )
   const f = buildFeed('owner', inp)
   assert.equal(f.waiting.length, 1)
-  assert.equal(f.waiting[0].title, 'Review and merge HobbyHub#8 — Plain words')
-  assert.equal(f.waiting[0].meta, 'pull request ready · closes link-pilot#51')
+  assert.equal(f.waiting[0].title, 'Review and merge HobbyHub#8 — Example fix')
+  assert.equal(f.waiting[0].meta, 'pull request ready · closes link-pilot#951')
 })
 
 test('a pull request that closes two waiting issues names both', () => {
   const f = buildFeed('owner', waitingInput([
-    conversation({ number: 51, labelled: true, labelAt: ago(90) }),
-    conversation({ number: 52, labelled: true, labelAt: ago(80) }),
-    conversation({ kind: 'pr', number: 8, title: 'Both', url: 'u8', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#51', 'vanoorschot-dev/link-pilot#52'] })
+    conversation({ number: 951, labelled: true, labelAt: ago(90) }),
+    conversation({ number: 952, labelled: true, labelAt: ago(80) }),
+    conversation({ kind: 'pr', number: 908, title: 'Both', url: 'u8', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#951', 'vanoorschot-dev/link-pilot#952'] })
   ]))
   assert.equal(f.waiting.length, 1)
-  assert.equal(f.waiting[0].meta, 'pull request ready · closes link-pilot#51, link-pilot#52')
+  assert.equal(f.waiting[0].meta, 'pull request ready · closes link-pilot#951, link-pilot#952')
 })
 
 test('more than five waiting items: the feed says how many are not shown', () => {
-  const many = Array.from({ length: 7 }, (_, i) => conversation({ number: i + 1, labelled: true, labelAt: ago(70 - i) }))
+  const many = Array.from({ length: 7 }, (_, i) => conversation({ number: 901 + i, labelled: true, labelAt: ago(70 - i) }))
   const f = buildFeed('owner', waitingInput(many))
   assert.equal(f.waiting.length, 5)
   assert.equal(f.waitingNotShown, 2)

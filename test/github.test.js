@@ -68,10 +68,10 @@ test('events become lines, hidden for private repos', () => {
 
 test('a pull request line shows the current title; the payload title only to the owner', () => {
   const ev = (payload) => ({ type: 'PullRequestEvent', payload, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(5) })
-  const prs = new Map([[4, { title: 'Desk: plain words' }]])
-  const renamed = describeEvent(ev({ action: 'opened', pull_request: { number: 4, title: 'Desk: plain words (assistant#51)' } }), pub, cfg, new Set(), prs)
-  assert.equal(renamed.publicText, 'opened HobbyHub#4 — Desk: plain words')
-  assert.equal(renamed.text, 'opened HobbyHub#4 — Desk: plain words')
+  const prs = new Map([[4, { title: 'Example title' }]])
+  const renamed = describeEvent(ev({ action: 'opened', pull_request: { number: 4, title: 'Example title (assistant#901)' } }), pub, cfg, new Set(), prs)
+  assert.equal(renamed.publicText, 'opened HobbyHub#4 — Example title')
+  assert.equal(renamed.text, 'opened HobbyHub#4 — Example title')
   const unknown = describeEvent(ev({ action: 'opened', pull_request: { number: 5, title: 'Only in the payload' } }), pub, cfg, new Set(), prs)
   assert.equal(unknown.text, 'opened HobbyHub#5 — Only in the payload')
   assert.equal(unknown.publicText, 'opened HobbyHub#5')
@@ -80,12 +80,12 @@ test('a pull request line shows the current title; the payload title only to the
 test('an opened issue shows the current title; the payload title only to the owner', () => {
   const ev = (issue) => ({ type: 'IssuesEvent', payload: { action: 'opened', issue }, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(5) })
   const issueTitles = new Map([[8, 'Follow-up']])
-  const renamed = describeEvent(ev({ number: 8, title: 'Follow-up (assistant#51)' }), pub, cfg, new Set(), new Map(), issueTitles)
+  const renamed = describeEvent(ev({ number: 8, title: 'Follow-up (assistant#901)' }), pub, cfg, new Set(), new Map(), issueTitles)
   assert.equal(renamed.publicText, 'created HobbyHub#8 — Follow-up')
   assert.equal(renamed.text, 'created HobbyHub#8 — Follow-up')
-  const unknown = describeEvent(ev({ number: 6, title: 'Follow-up (assistant#51)' }), pub, cfg, new Set(), new Map(), issueTitles)
+  const unknown = describeEvent(ev({ number: 6, title: 'Follow-up (assistant#901)' }), pub, cfg, new Set(), new Map(), issueTitles)
   assert.equal(unknown.publicText, 'created HobbyHub#6')
-  assert.equal(unknown.text, 'created HobbyHub#6 — Follow-up (assistant#51)')
+  assert.equal(unknown.text, 'created HobbyHub#6 — Follow-up (assistant#901)')
   assert.equal(describeEvent(ev({ number: 7 }), pub, cfg, new Set()).text, 'created HobbyHub#7')
 })
 
@@ -93,12 +93,12 @@ test('a renamed pull request or issue no longer stops the public feed', async ()
   const base = '/repos/SebastiaanvanOorschot/HobbyHub'
   const gh = fakeGh([
     [`${base}/events`, [
-      { type: 'PullRequestEvent', payload: { action: 'opened', pull_request: { number: 4, title: 'Desk: plain words (assistant#51)' } }, actor: { login: 'vanoorschot-assistant' }, created_at: ago(5) },
-      { type: 'IssuesEvent', payload: { action: 'opened', issue: { number: 8, title: 'Follow-up (assistant#51)' } }, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(6) },
-      { type: 'IssuesEvent', payload: { action: 'opened', issue: { number: 6, title: 'Older (assistant#51)' } }, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(7) }
+      { type: 'PullRequestEvent', payload: { action: 'opened', pull_request: { number: 4, title: 'Example title (assistant#901)' } }, actor: { login: 'vanoorschot-assistant' }, created_at: ago(5) },
+      { type: 'IssuesEvent', payload: { action: 'opened', issue: { number: 8, title: 'Follow-up (assistant#901)' } }, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(6) },
+      { type: 'IssuesEvent', payload: { action: 'opened', issue: { number: 6, title: 'Older (assistant#901)' } }, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(7) }
     ]],
-    [`${base}/pulls`, [{ number: 4, state: 'closed', title: 'Desk: plain words', user: { login: 'vanoorschot-assistant' } }]],
-    [`${base}/issues`, [{ number: 8, state: 'closed', closed_at: ago(3), title: 'Follow-up' }, { number: 4, pull_request: {}, state: 'closed', title: 'Desk: plain words' }]],
+    [`${base}/pulls`, [{ number: 4, state: 'closed', title: 'Example title', user: { login: 'vanoorschot-assistant' } }]],
+    [`${base}/issues`, [{ number: 8, state: 'closed', closed_at: ago(3), title: 'Follow-up' }, { number: 4, pull_request: {}, state: 'closed', title: 'Example title' }]],
     [`${base}/`, []],
     [base, { private: false }]
   ])
@@ -106,13 +106,13 @@ test('a renamed pull request or issue no longer stops the public feed', async ()
   const snapshot = { repos: [pubResult, repoResult({ fullName: 'vanoorschot-dev/assistant', private: true })] }
   const feed = buildFeed('public', { snapshot, usage: null, health: null, now: NOW })
   assert.doesNotThrow(() => assertNoPrivateNames(feed, snapshot))
-  assert.deepEqual(feed.activity.map((a) => a.text), ['opened HobbyHub#4 — Desk: plain words', 'created HobbyHub#8 — Follow-up', 'created HobbyHub#6'])
+  assert.deepEqual(feed.activity.map((a) => a.text), ['opened HobbyHub#4 — Example title', 'created HobbyHub#8 — Follow-up', 'created HobbyHub#6'])
 })
 
 test('a pull request missing from the list: its old payload title only in the owner feed', async () => {
   const base = '/repos/SebastiaanvanOorschot/HobbyHub'
   const gh = fakeGh([
-    [`${base}/events`, [{ type: 'PullRequestEvent', payload: { action: 'opened', pull_request: { number: 14, title: 'Old title (assistant#51)' } }, actor: { login: 'vanoorschot-assistant' }, created_at: ago(5) }]],
+    [`${base}/events`, [{ type: 'PullRequestEvent', payload: { action: 'opened', pull_request: { number: 14, title: 'Old title (assistant#901)' } }, actor: { login: 'vanoorschot-assistant' }, created_at: ago(5) }]],
     [`${base}/`, []],
     [base, { private: false }]
   ])
@@ -121,7 +121,7 @@ test('a pull request missing from the list: its old payload title only in the ow
   const pubFeed = buildFeed('public', { snapshot, usage: null, health: null, now: NOW })
   assert.doesNotThrow(() => assertNoPrivateNames(pubFeed, snapshot))
   assert.equal(pubFeed.activity[0].text, 'opened HobbyHub#14')
-  assert.equal(buildFeed('owner', { snapshot, usage: null, health: null, now: NOW }).activity[0].text, 'opened HobbyHub#14 — Old title (assistant#51)')
+  assert.equal(buildFeed('owner', { snapshot, usage: null, health: null, now: NOW }).activity[0].text, 'opened HobbyHub#14 — Old title (assistant#901)')
 })
 
 test('the client sends the owner token and reuses answers on 304', async () => {
@@ -153,36 +153,36 @@ function fakeGh(routes) {
 test('reads a private repo: tasks, merged work, PA commits, the runner', async () => {
   const base = '/repos/vanoorschot-dev/link-pilot'
   const gh = fakeGh([
-    [`${base}/pulls/7/commits`, [{ commit: { author: { email: 'noreply@anthropic.com' } } }]],
-    [`${base}/pulls/6/commits`, () => { throw new Error('nope') }],
+    [`${base}/pulls/907/commits`, [{ commit: { author: { email: 'noreply@anthropic.com' } } }]],
+    [`${base}/pulls/906/commits`, () => { throw new Error('nope') }],
     [`${base}/issues?state=open&labels=needs-sebastiaan`, [
-      { number: 5, title: 'Question', html_url: 'u5', created_at: ago(300), labels: [{ name: 'needs-sebastiaan' }] }
+      { number: 905, title: 'Question', html_url: 'u905', created_at: ago(300), labels: [{ name: 'needs-sebastiaan' }] }
     ]],
-    [`${base}/issues/5/events`, [
+    [`${base}/issues/905/events`, [
       { event: 'labeled', label: { name: 'needs-sebastiaan' }, created_at: ago(200) },
       { event: 'labeled', label: { name: 'other' }, created_at: ago(30) },
       { event: 'labeled', label: { name: 'needs-sebastiaan' }, created_at: ago(40) }
     ]],
-    [`${base}/issues/5/comments`, [
+    [`${base}/issues/905/comments`, [
       { user: { login: 'vanoorschot-assistant' }, body: 'Ready: https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:fix-it.', html_url: 'c1', created_at: ago(45) },
       { user: { login: 'SebastiaanvanOorschot' }, body: 'ok', html_url: 'c2', created_at: ago(20) },
       { user: { login: 'vanoorschot-assistant' }, body: 'Started.', html_url: 'c3', created_at: ago(10) }
     ]],
     [`${base}/issues/`, []],
-    [`${base}/pulls/9/reviews`, [{ user: { login: 'SebastiaanvanOorschot' }, submitted_at: ago(15) }, { user: { login: 'vanoorschot-assistant' }, submitted_at: ago(5) }]],
+    [`${base}/pulls/909/reviews`, [{ user: { login: 'SebastiaanvanOorschot' }, submitted_at: ago(15) }, { user: { login: 'vanoorschot-assistant' }, submitted_at: ago(5) }]],
     [`${base}/pulls/`, () => []],
     [`${base}/events`, [{ type: 'PushEvent', payload: { size: 1, ref: 'refs/heads/a', head: 'pa1' }, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(3) }]],
     [`${base}/pulls`, [
-      { number: 9, state: 'open', title: 'Open one', html_url: 'u9', user: { login: 'vanoorschot-assistant' }, created_at: ago(50), updated_at: ago(2), draft: false, labels: [], body: 'Closes #5', head: { label: 'Vanoorschot-Assistant:fix-it' } },
-      { number: 8, state: 'closed', merged_at: ago(60), title: 'Merged', user: { login: 'SebastiaanvanOorschot' } },
-      { number: 7, state: 'open', title: 'PA work', html_url: 'u7', user: { login: 'SebastiaanvanOorschot' }, updated_at: ago(1), draft: true, labels: [], head: { sha: 'q', repo: { owner: { login: 'vanoorschot-dev' } } } },
-      { number: 6, state: 'open', title: 'Broken lookup', html_url: 'u6', user: { login: 'SebastiaanvanOorschot' }, updated_at: ago(500), draft: true, labels: [], head: { sha: 'r', repo: { owner: { login: 'vanoorschot-dev' } } } },
-      { number: 1, state: 'closed', merged_at: ago(60 * 24 * 30), title: 'Old' }
+      { number: 909, state: 'open', title: 'Open one', html_url: 'u909', user: { login: 'vanoorschot-assistant' }, created_at: ago(50), updated_at: ago(2), draft: false, labels: [], body: 'Closes #905', head: { label: 'Vanoorschot-Assistant:fix-it' } },
+      { number: 908, state: 'closed', merged_at: ago(60), title: 'Merged', user: { login: 'SebastiaanvanOorschot' } },
+      { number: 907, state: 'open', title: 'PA work', html_url: 'u907', user: { login: 'SebastiaanvanOorschot' }, updated_at: ago(1), draft: true, labels: [], head: { sha: 'q', repo: { owner: { login: 'vanoorschot-dev' } } } },
+      { number: 906, state: 'open', title: 'Broken lookup', html_url: 'u906', user: { login: 'SebastiaanvanOorschot' }, updated_at: ago(500), draft: true, labels: [], head: { sha: 'r', repo: { owner: { login: 'vanoorschot-dev' } } } },
+      { number: 901, state: 'closed', merged_at: ago(60 * 24 * 30), title: 'Old' }
     ]],
     [`${base}/issues`, [
-      { number: 5, state: 'open', title: 'Question', html_url: 'u5', user: { login: 'vanoorschot-assistant' }, updated_at: ago(10), labels: [{ name: 'needs-sebastiaan' }] },
-      { number: 4, state: 'closed', closed_at: ago(100), title: 'Done' },
-      { number: 9, pull_request: {}, state: 'open' }
+      { number: 905, state: 'open', title: 'Question', html_url: 'u905', user: { login: 'vanoorschot-assistant' }, updated_at: ago(10), labels: [{ name: 'needs-sebastiaan' }] },
+      { number: 904, state: 'closed', closed_at: ago(100), title: 'Done' },
+      { number: 909, pull_request: {}, state: 'open' }
     ]],
     [`${base}/commits`, [{ sha: 'pa1', commit: { author: { email: 'noreply@anthropic.com', date: ago(3) } } }, { sha: 'x', commit: { author: { email: 'me@x' } } }]],
     [`${base}/actions/runs`, { workflow_runs: [{ status: 'in_progress', updated_at: ago(1) }] }],
@@ -191,14 +191,14 @@ test('reads a private repo: tasks, merged work, PA commits, the runner', async (
   const r = await readRepo(gh, 'vanoorschot-dev/link-pilot', cfg, NOW)
   assert.equal(r.repo.private, true)
   assert.equal(r.activity[0].role, 'pa')
-  assert.deepEqual(r.openTasks.map((t) => [t.kind, t.number]), [['pr', 7], ['pr', 9], ['issue', 5], ['pr', 6]])
+  assert.deepEqual(r.openTasks.map((t) => [t.kind, t.number]), [['pr', 907], ['pr', 909], ['issue', 905], ['pr', 906]])
   const conv = (n) => r.conversations.find((c) => c.number === n)
-  assert.deepEqual(r.conversations.map((c) => [c.kind, c.number, c.labelled]), [['issue', 5, true], ['pr', 9, false], ['pr', 7, false], ['pr', 6, false]])
-  assert.deepEqual(conv(5), {
+  assert.deepEqual(r.conversations.map((c) => [c.kind, c.number, c.labelled]), [['issue', 905, true], ['pr', 909, false], ['pr', 907, false], ['pr', 906, false]])
+  assert.deepEqual(conv(905), {
     kind: 'issue',
-    number: 5,
+    number: 905,
     title: 'Question',
-    url: 'u5',
+    url: 'u905',
     createdAt: ago(300),
     draft: false,
     labelled: true,
@@ -212,19 +212,19 @@ test('reads a private repo: tasks, merged work, PA commits, the runner', async (
     ownerAnsweredAt: ago(20),
     fromTeam: false
   })
-  assert.equal(conv(9).head, 'vanoorschot-assistant:fix-it')
-  assert.equal(conv(9).fromTeam, true)
+  assert.equal(conv(909).head, 'vanoorschot-assistant:fix-it')
+  assert.equal(conv(909).fromTeam, true)
   // Sebastiaan's own pull request, from the org's repo
-  assert.equal(conv(7).fromTeam, true)
-  assert.deepEqual(conv(9).closes, ['vanoorschot-dev/link-pilot#5'])
-  assert.equal(conv(9).ownerAnsweredAt, ago(15))
-  assert.equal(conv(9).labelAt, null)
-  assert.equal(conv(7).draft, true)
-  assert.equal(r.prs.get(7).byPa, true)
-  assert.equal(r.prs.get(6).byPa, false)
+  assert.equal(conv(907).fromTeam, true)
+  assert.deepEqual(conv(909).closes, ['vanoorschot-dev/link-pilot#905'])
+  assert.equal(conv(909).ownerAnsweredAt, ago(15))
+  assert.equal(conv(909).labelAt, null)
+  assert.equal(conv(907).draft, true)
+  assert.equal(r.prs.get(907).byPa, true)
+  assert.equal(r.prs.get(906).byPa, false)
   assert.equal(r.mergedPrs7d, 1)
   assert.equal(r.closedIssues7d, 1)
-  assert.deepEqual(r.recentMerged.map((pr) => pr.number), [8])
+  assert.deepEqual(r.recentMerged.map((pr) => pr.number), [908])
   assert.equal(r.paLastAt, ago(3))
   assert.deepEqual(r.builder, { running: true, lastRunAt: ago(1) })
 })
@@ -272,16 +272,16 @@ test('getNewest reads the last page of a list through the Link header', async ()
   assert.deepEqual(await elsewhere.getNewest('/repos/o/r/issues/3/events', 'o'), [{ n: 1 }])
 })
 
-// One labelled issue #5 and one open pull request in link-pilot, with these
+// One labelled issue #905 and one open pull request in link-pilot, with these
 // comments and events, as readRepo reads them.
 // `alsoLabelled`: more entries of the labelled list; `calls` collects every
 // path read.
 async function readOneIssue({ comments = [], events = [], pulls = [], alsoLabelled = [], calls = [] }) {
   const base = '/repos/vanoorschot-dev/link-pilot'
   const gh = fakeGh([
-    [`${base}/issues?state=open&labels=needs-sebastiaan`, [{ number: 5, title: 'Q', html_url: 'u5', created_at: ago(300) }, ...alsoLabelled]],
-    [`${base}/issues/5/events`, events],
-    [`${base}/issues/5/comments`, comments],
+    [`${base}/issues?state=open&labels=needs-sebastiaan`, [{ number: 905, title: 'Q', html_url: 'u905', created_at: ago(300) }, ...alsoLabelled]],
+    [`${base}/issues/905/events`, events],
+    [`${base}/issues/905/comments`, comments],
     [`${base}/issues/`, []],
     [`${base}/pulls/`, []],
     [`${base}/pulls`, pulls],
@@ -321,37 +321,37 @@ test('a label event not on the last page of events leaves the label time unknown
   assert.equal(r.conversations[0].ownerAnsweredAt, ago(2))
 })
 
-// An open pull request in link-pilot that says it closes #5.
-const openPr = (number, login, headOwner) => ({ number, state: 'open', title: 'T', html_url: `u${number}`, created_at: ago(9), updated_at: ago(9), draft: false, body: 'Closes #5', user: { login }, head: { label: `${headOwner}:b1`, sha: `s${number}`, repo: { owner: { login: headOwner } } } })
+// An open pull request in link-pilot that says it closes #905.
+const openPr = (number, login, headOwner) => ({ number, state: 'open', title: 'T', html_url: `u${number}`, created_at: ago(9), updated_at: ago(9), draft: false, body: 'Closes #905', user: { login }, head: { label: `${headOwner}:b1`, sha: `s${number}`, repo: { owner: { login: headOwner } } } })
 const asLabelled = (pr) => ({ number: pr.number, title: pr.title, html_url: pr.html_url, created_at: pr.created_at, pull_request: {} })
 
 test("the author decides whose pull request it is, not the head branch", async () => {
   // Anyone can open a pull request from a branch of the bot's public fork.
-  const fromBotFork = openPr(11, 'stranger', 'vanoorschot-assistant')
+  const fromBotFork = openPr(911, 'stranger', 'vanoorschot-assistant')
   const r = await readOneIssue({
-    pulls: [fromBotFork, openPr(12, 'vanoorschot-assistant', 'vanoorschot-assistant'), openPr(13, 'SebastiaanvanOorschot', 'vanoorschot-dev')],
+    pulls: [fromBotFork, openPr(912, 'vanoorschot-assistant', 'vanoorschot-assistant'), openPr(913, 'SebastiaanvanOorschot', 'vanoorschot-dev')],
     alsoLabelled: [asLabelled(fromBotFork)]
   })
   const team = Object.fromEntries(r.conversations.filter((c) => c.kind === 'pr').map((c) => [c.number, c.fromTeam]))
-  assert.deepEqual(team, { 11: false, 12: true, 13: true })
+  assert.deepEqual(team, { 911: false, 912: true, 913: true })
 })
 
 test("a stranger's pull request from the bot's fork does not take over the issue's line", async () => {
   const r = await readOneIssue({
     comments: [{ user: { login: 'vanoorschot-assistant' }, body: `Ready: ${goodLink}`, html_url: 'c1', created_at: ago(20) }],
     events: [{ event: 'labeled', label: { name: 'needs-sebastiaan' }, created_at: ago(30) }],
-    pulls: [openPr(11, 'stranger', 'vanoorschot-assistant')]
+    pulls: [openPr(911, 'stranger', 'vanoorschot-assistant')]
   })
   const { lines } = whatWaits([r])
-  assert.deepEqual(lines.map((l) => [l.action, l.item.number]), [['open-pr', 5]])
+  assert.deepEqual(lines.map((l) => [l.action, l.item.number]), [['open-pr', 905]])
 })
 
 test("an unlabelled pull request by someone else is not read further", async () => {
   const calls = []
-  const r = await readOneIssue({ pulls: [openPr(11, 'stranger', 'stranger'), openPr(12, 'vanoorschot-assistant', 'vanoorschot-assistant')], calls })
-  assert.deepEqual(r.conversations.map((c) => c.number), [5, 12])
-  assert.equal(calls.some((p) => /\/(pulls|issues)\/11\//.test(p)), false)
-  assert.ok(calls.some((p) => p.includes('/pulls/12/reviews')))
+  const r = await readOneIssue({ pulls: [openPr(911, 'stranger', 'stranger'), openPr(912, 'vanoorschot-assistant', 'vanoorschot-assistant')], calls })
+  assert.deepEqual(r.conversations.map((c) => c.number), [905, 912])
+  assert.equal(calls.some((p) => /\/(pulls|issues)\/911\//.test(p)), false)
+  assert.ok(calls.some((p) => p.includes('/pulls/912/reviews')))
 })
 
 test('a compare link must compare a branch of the bot', () => {
@@ -370,8 +370,8 @@ test('a long run of dots does not make the compare link search slow', () => {
 
 test('a pull request body names the issues it closes', () => {
   const desk = { fullName: 'vanoorschot-dev/agent-desk', owner: 'vanoorschot-dev', name: 'agent-desk' }
-  const body = 'Closes vanoorschot-dev/assistant#51. Fixes #3, resolved: https://github.com/SebastiaanvanOorschot/HobbyHub/issues/7\nSee #9'
-  assert.deepEqual(closedBy(body, desk), ['vanoorschot-dev/assistant#51', 'vanoorschot-dev/agent-desk#3', 'sebastiaanvanoorschot/hobbyhub#7'])
+  const body = 'Closes vanoorschot-dev/assistant#901. Fixes #3, resolved: https://github.com/SebastiaanvanOorschot/HobbyHub/issues/7\nSee #9'
+  assert.deepEqual(closedBy(body, desk), ['vanoorschot-dev/assistant#901', 'vanoorschot-dev/agent-desk#3', 'sebastiaanvanoorschot/hobbyhub#7'])
   assert.deepEqual(closedBy(null, desk), [])
 })
 

@@ -129,28 +129,28 @@ function liveGh(state = {}) {
   })
   const data = {
     assistant: {
-      issues: [issue('assistant', 51, 'Desk: true words')],
-      labelled: [51, 70],
-      comments: { 51: [{ user: { login: BOT }, created_at: ago(300), html_url: 'c51', body: handOff('assistant', 'desk') }, { user: { login: ME }, created_at: ago(10), body: 'ok' }] },
-      pulls: [pull('assistant', 70, 'agent-factory: review gate', { state: 'open', body: 'Closes #65' })],
-      events: [{ type: 'PushEvent', payload: { size: 2, ref: 'refs/heads/b70', head: 'h70' }, actor: { login: BOT }, created_at: ago(15) }]
+      issues: [issue('assistant', 901, 'Example task')],
+      labelled: [901, 902],
+      comments: { 901: [{ user: { login: BOT }, created_at: ago(300), html_url: 'c901', body: handOff('assistant', 'desk') }, { user: { login: ME }, created_at: ago(10), body: 'ok' }] },
+      pulls: [pull('assistant', 902, 'Example review gate', { state: 'open', body: 'Closes #903' })],
+      events: [{ type: 'PushEvent', payload: { size: 2, ref: 'refs/heads/b902', head: 'h902' }, actor: { login: BOT }, created_at: ago(15) }]
     },
     webserver: {
-      issues: [issue('webserver', 12, 'Tunnel route')],
-      labelled: [12],
-      comments: { 12: [{ user: { login: BOT }, created_at: ago(500), html_url: 'cw', body: handOff('webserver', 'route') }] },
+      issues: [issue('webserver', 911, 'Example route')],
+      labelled: [911],
+      comments: { 911: [{ user: { login: BOT }, created_at: ago(500), html_url: 'cw', body: handOff('webserver', 'route') }] },
       pulls: [],
       events: []
     },
-    'link-pilot': { issues: [issue('link-pilot', 5, 'Question')], labelled: [5], comments: {}, pulls: [], events: [] },
+    'link-pilot': { issues: [issue('link-pilot', 921, 'Example question')], labelled: [921], comments: {}, pulls: [], events: [] },
     'agent-desk': {
       issues: [],
       labelled: [],
-      comments: { 8: [{ user: { login: BOT }, created_at: ago(70), body: state.cleanStory ? 'Reviewer: APPROVE' : 'Reviewer: APPROVE, closes vanoorschot-dev/assistant#51' }] },
+      comments: { 8: [{ user: { login: BOT }, created_at: ago(70), body: state.cleanStory ? 'Reviewer: APPROVE' : 'Reviewer: APPROVE, closes vanoorschot-dev/assistant#901' }] },
       pulls: [
-        pull('agent-desk', 8, state.cleanStory ? 'Desk: only show what is true' : 'Desk: only show what is true (assistant#51)', { state: 'closed', merged_at: ago(60), merged_by: { login: ME }, body: 'Closes vanoorschot-dev/assistant#51' }),
-        pull('agent-desk', 7, 'Desk: plain words', { state: 'closed', merged_at: ago(300), merged_by: { login: ME } }),
-        pull('agent-desk', 10, 'Desk: current titles', { state: 'open', body: 'Part of vanoorschot-dev/webserver#12' })
+        pull('agent-desk', 8, state.cleanStory ? 'Example change' : 'Example change (assistant#901)', { state: 'closed', merged_at: ago(60), merged_by: { login: ME }, body: 'Closes vanoorschot-dev/assistant#901' }),
+        pull('agent-desk', 7, 'Example earlier change', { state: 'closed', merged_at: ago(300), merged_by: { login: ME } }),
+        pull('agent-desk', 10, 'Example open change', { state: 'open', body: 'Part of vanoorschot-dev/webserver#911' })
       ],
       events: [
         { type: 'PullRequestEvent', payload: { action: 'opened', number: 8 }, actor: { login: BOT }, created_at: ago(120) },
@@ -211,7 +211,7 @@ test('from empty, a desk like the live one gives a public feed without private n
   // The owner sees what waits and his queued answer; the public only counts.
   // (The hand-off comments only give compare links, which stay owner-only.)
   assert.equal(owner.waiting.length, 3)
-  assert.match(owner.map.agents.find((a) => a.id === 'assistant').status, /^queued: your comment on assistant#51/)
+  assert.match(owner.map.agents.find((a) => a.id === 'assistant').status, /^queued: your comment on assistant#901/)
   assert.equal(pub.stats.waiting, 3)
   assert.equal(pub.map.agents.find((a) => a.id === 'assistant').status, 'queued: an answer from Sebastiaan, starts at the next doorbell run')
   assert.deepEqual(pub.recent.map((e) => e.text), ['finished in a private repo', 'started working in a private repo'])
@@ -223,7 +223,7 @@ test('from empty, a desk like the live one gives a public feed without private n
     'merged agent-desk#8',
     'opened agent-desk#8'
   ])
-  assert.equal(owner.activity.find((a) => a.text.startsWith('merged')).text, 'merged agent-desk#8 — Desk: only show what is true (assistant#51)')
+  assert.equal(owner.activity.find((a) => a.text.startsWith('merged')).text, 'merged agent-desk#8 — Example change (assistant#901)')
 })
 
 test('a story that names a private repo is skipped for the next one, logged once', async () => {
@@ -231,14 +231,14 @@ test('a story that names a private repo is skipped for the next one, logged once
   const c = liveCollector(liveGh(), log)
   await c.run(NOW)
   await c.run(NOW)
-  assert.equal(c.state.feeds.public.thread.title, 'agent-desk#7 · Desk: plain words')
-  assert.equal(c.state.feeds.owner.thread.title, 'agent-desk#7 · Desk: plain words')
+  assert.equal(c.state.feeds.public.thread.title, 'agent-desk#7 · Example earlier change')
+  assert.equal(c.state.feeds.owner.thread.title, 'agent-desk#7 · Example earlier change')
   assert.deepEqual(log.lines, ['agent-desk: story vanoorschot-dev/agent-desk#8@' + ago(60) + ' names a private repo; taking the next one'])
 
   // A story that names no private repo is told as before.
   const clean = liveCollector(liveGh({ cleanStory: true }), logLines())
   await clean.run(NOW)
-  assert.equal(clean.state.feeds.public.thread.title, 'agent-desk#8 · Desk: only show what is true')
+  assert.equal(clean.state.feeds.public.thread.title, 'agent-desk#8 · Example change')
 })
 
 test('a private repo that has not loaded yet counts as private', async () => {
@@ -248,14 +248,14 @@ test('a private repo that has not loaded yet counts as private', async () => {
   await c.run(NOW)
   const first = JSON.stringify(c.state.feeds.public).toLowerCase()
   assert.ok(!first.includes('assistant#') && !first.includes('vanoorschot-dev/assistant'))
-  assert.equal(c.state.feeds.public.thread.title, 'agent-desk#7 · Desk: plain words')
+  assert.equal(c.state.feeds.public.thread.title, 'agent-desk#7 · Example earlier change')
   assert.equal(c.state.lastError, null)
   state.fail = null
   await c.run(NOW)
   await c.run(NOW)
   assert.doesNotThrow(() => assertNoPrivateNames(c.state.feeds.public, c.state.snapshot))
   assert.equal(c.state.lastError, null)
-  assert.equal(c.state.feeds.public.thread.title, 'agent-desk#7 · Desk: plain words')
+  assert.equal(c.state.feeds.public.thread.title, 'agent-desk#7 · Example earlier change')
   assert.equal(log.lines.filter((l) => l.includes('names a private repo')).length, 1)
 })
 
@@ -275,5 +275,5 @@ test('a public repo that fails to load does not stop the public feed', async () 
   state.fail = null
   await c.run(NOW)
   assert.equal(c.state.feeds.public.activity[0].text, 'opened HobbyHub#3 — Link the agent-desk page')
-  assert.equal(c.state.feeds.public.thread.title, 'agent-desk#7 · Desk: plain words')
+  assert.equal(c.state.feeds.public.thread.title, 'agent-desk#7 · Example earlier change')
 })
