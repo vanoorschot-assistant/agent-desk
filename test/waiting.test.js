@@ -275,6 +275,12 @@ test('a step is held like any line, and his answer after the label queues it', (
   const blocked = nextSteps([assistant([handedOff({ steps: stepsAt(1), blockedBy: [{ fullName: 'vanoorschot-dev/assistant', number: 950 }] })])])
   assert.deepEqual(blocked.lines, [])
   assert.deepEqual(heldOf(blocked), [['step', 952, 'blocked by assistant#950']])
+  // its pull request closed without merging, or its review gate not green yet
+  for (const reason of ['closed without merging', 'review-gate not green yet (no hand-off yet)']) {
+    const waiting = nextSteps([assistant([handedOff({ steps: { count: 3, current: { ...stepsAt(1).current, waitsFor: reason } } })])])
+    assert.deepEqual(waiting.lines, [])
+    assert.deepEqual(heldOf(waiting), [['step', 952, reason]])
+  }
   const answered = nextSteps([assistant([handedOff({ steps: stepsAt(1), ownerAnsweredAt: ago(5) })])])
   assert.deepEqual(short(answered), { lines: [], queued: [['assistant', 952, ago(5)]], fixing: [] })
 })

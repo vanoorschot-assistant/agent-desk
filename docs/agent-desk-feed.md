@@ -150,7 +150,9 @@ link the desk made up.
     board: `the Secretary is still working on it (card In progress)`. When
     the board can't be read, no card is known to be In progress;
   - for `install`: another install comes first (below), or the item has no
-    hand-off by the bot in the last 30 days of comments: `no hand-off yet`.
+    hand-off by the bot in the last 30 days of comments: `no hand-off yet`;
+  - for `step`: its pull request was closed without merging, or its review
+    gate isn't green yet (see "Your steps").
 
   An `answer` row is never held: answering is what the Secretary waits for.
 - **One install at a time.** Items with `needs-install` whose runbook link
@@ -202,9 +204,14 @@ link the desk made up.
   appears twice, the last one counts. The row shows the first step that
   GitHub doesn't show as done, never a later one:
   - a link to a pull request (`…/pull/<n>`, also a tab or anchor of it) is
-    done once that pull request is merged or closed;
-  - a compare link is done once a pull request exists for its branch (any
-    state);
+    done once that pull request is merged. Closed without merging, it is
+    not done and the row is `held` with `closed without merging` (there is
+    nothing left for him to merge). Still open in a repo where the review
+    gate runs (`GATE_REPOS`), it is `held` with
+    `review-gate not green yet (<reason>)` until its `review-gate` status is
+    green, read as for the `merge` row;
+  - a compare link is done once an open or merged pull request exists for
+    its branch (one closed without merging doesn't count);
   - any other step can't be checked, so it stays the current step until a
     new hand-off replaces the block. A failed read also counts as not done.
 

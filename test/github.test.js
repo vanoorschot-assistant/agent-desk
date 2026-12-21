@@ -565,52 +565,83 @@ test('a step link becomes a button only on github.com under the org or his own a
 })
 
 // readOneIssue's issue #905 handed off with these steps, and GitHub's
-// answers for the pull requests the steps name.
-function readWithSteps(steps, { pulls = {}, heads = {}, blockedBy = [], calls = [] } = {}) {
-  const gh = fakeGh([
-    ['/repos/SebastiaanvanOorschot/HobbyHub/pulls/', (path) => {
-      calls.push(path)
-      const pr = pulls[path.split('/').pop()]
-      if (!pr) throw new Error('GitHub answered 404')
-      return pr
-    }],
-    ['/repos/vanoorschot-dev/link-pilot/pulls?head=', (path) => {
-      calls.push(path)
-      return heads[decodeURIComponent(path.match(/head=([^&]+)/)[1])] ?? []
-    }],
-    ['/repos/vanoorschot-dev/link-pilot/issues/905/dependencies/blocked_by', blockedBy]
-  ])
+// answers for the pull requests the steps name: `pulls` per "name/number",
+// `heads` per compare branch, `statuses` for link-pilot's head commits
+// (link-pilot has the review gate in these settings, HobbyHub doesn't).
+function readWithSteps(steps, { pulls = {}, heads = {}, statuses = () => [], blockedBy = [], calls = [] } = {}) {
+  const pull = (path) => {
+    calls.push(path)
+    const pr = pulls[path.split('/').slice(-3).filter((p) => p !== 'pulls').join('/')]
+    if (!pr) throw new Error('GitHub answered 404')
+    return pr
+  }
   const base = '/repos/vanoorschot-dev/link-pilot'
   return readOneIssue({
     comments: [byBot(withSteps(...steps), 10, 'c1')],
+    statuses,
     routes: [
-      [`${base}/pulls?head=`, gh.get],
-      [`${base}/issues/905/dependencies`, gh.get],
-      ['/repos/SebastiaanvanOorschot/', gh.get]
+      [`${base}/pulls?head=`, (path) => {
+        calls.push(path)
+        return heads[decodeURIComponent(path.match(/head=([^&]+)/)[1])] ?? []
+      }],
+      [`${base}/pulls/9`, pull],
+      [`${base}/issues/905/dependencies/blocked_by`, blockedBy],
+      ['/repos/SebastiaanvanOorschot/HobbyHub/pulls/', pull]
     ]
   })
 }
+const merged = { state: 'closed', merged_at: ago(5) }
 
 test('the current step is the first one GitHub does not show as done', async () => {
   const steps = [`Merge HobbyHub#913: ${PR_STEP}`, `Open the pull request here: ${goodLink}`, `Look at the page: ${PAGE_STEP}`]
   const calls = []
   // nothing done yet: step 1, and step 2 is not even checked
-  const first = await readWithSteps(steps, { pulls: { 913: { state: 'open' } }, calls })
-  assert.deepEqual(first.conversations[0].steps, { count: 3, current: { number: 1, text: 'Merge HobbyHub#913', url: PR_STEP } })
+  const first = await readWithSteps(steps, { pulls: { 'HobbyHub/913': { state: 'open' } }, calls })
+  assert.deepEqual(first.conversations[0].steps, { count: 3, current: { number: 1, text: 'Merge HobbyHub#913', url: PR_STEP, waitsFor: null } })
   assert.deepEqual(calls, ['/repos/SebastiaanvanOorschot/HobbyHub/pulls/913'])
-  // merged (or closed): step 2, until a pull request exists for the compare link's branch
-  const second = await readWithSteps(steps, { pulls: { 913: { state: 'closed' } } })
+  // merged: step 2, until an open or merged pull request exists for the compare link's branch
+  const second = await readWithSteps(steps, { pulls: { 'HobbyHub/913': merged } })
   assert.equal(second.conversations[0].steps.current.number, 2)
   // the pull request is open: step 3, which GitHub can't check, so it stays
-  const third = await readWithSteps(steps, { pulls: { 913: { state: 'closed' } }, heads: { 'vanoorschot-assistant:b1': [{ number: 920 }] } })
-  assert.deepEqual(third.conversations[0].steps.current, { number: 3, text: 'Look at the page', url: PAGE_STEP })
+  const third = await readWithSteps(steps, { pulls: { 'HobbyHub/913': merged }, heads: { 'vanoorschot-assistant:b1': [{ number: 920, state: 'open', merged_at: null }] } })
+  assert.deepEqual(third.conversations[0].steps.current, { number: 3, text: 'Look at the page', url: PAGE_STEP, waitsFor: null })
   // a pull request GitHub doesn't show: not done, never skipped
   const unread = await readWithSteps(steps, { pulls: {} })
   assert.equal(unread.conversations[0].steps.current.number, 1)
 })
 
+test('a pull request closed without merging: its step is not done, and waits', async () => {
+  const steps = [`Merge HobbyHub#913: ${PR_STEP}`, `Look at the page: ${PAGE_STEP}`]
+  const r = await readWithSteps(steps, { pulls: { 'HobbyHub/913': { state: 'closed', merged_at: null } } })
+  assert.deepEqual(r.conversations[0].steps.current, { number: 1, text: 'Merge HobbyHub#913', url: PR_STEP, waitsFor: 'closed without merging' })
+})
+
+test('a compare step is done only once an open or merged pull request exists for its branch', async () => {
+  const steps = [`Open the pull request here: ${goodLink}`, `Look at the page: ${PAGE_STEP}`]
+  const at = async (found) => (await readWithSteps(steps, { heads: { 'vanoorschot-assistant:b1': found } })).conversations[0].steps.current.number
+  assert.equal(await at([]), 1)
+  // one closed without merging doesn't count; an open or merged one does
+  assert.equal(await at([{ number: 920, state: 'closed', merged_at: null }]), 1)
+  assert.equal(await at([{ number: 920, state: 'closed', merged_at: null }, { number: 921, state: 'open', merged_at: null }]), 2)
+  assert.equal(await at([{ number: 920, state: 'closed', merged_at: ago(3) }]), 2)
+})
+
+test("a pull request step in a repo with the review gate waits until the gate is green", async () => {
+  const step = 'https://github.com/vanoorschot-dev/link-pilot/pull/920'
+  const open = { state: 'open', merged_at: null, head: { sha: SHA } }
+  const read = async (statuses) => (await readWithSteps([`Merge link-pilot#920: ${step}`], { pulls: { 'link-pilot/920': open }, statuses })).conversations[0].steps.current.waitsFor
+  assert.equal(await read(() => [status('review-gate', 'success', 'handed off on #905 for bbbbbbb')]), null)
+  assert.equal(await read(() => [status('review-gate', 'failure', 'no hand-off yet')]), 'review-gate not green yet (no hand-off yet)')
+  assert.equal(await read(() => []), 'review-gate not green yet (no review-gate status yet)')
+  // set by someone other than the workflow: as missing, like the merge row
+  assert.equal(await read(() => [status('review-gate', 'success', 'looks fine', 'stranger')]), 'review-gate not green yet (no review-gate status yet)')
+  // HobbyHub has no gate here: an open pull request is simply the current step
+  const hobby = await readWithSteps([`Merge HobbyHub#913: ${PR_STEP}`], { pulls: { 'HobbyHub/913': { state: 'open', merged_at: null } } })
+  assert.equal(hobby.conversations[0].steps.current.waitsFor, null)
+})
+
 test('every step done, no block, or no hand-off', async () => {
-  const done = await readWithSteps([`Merge HobbyHub#913: ${PR_STEP}`], { pulls: { 913: { state: 'closed' } } })
+  const done = await readWithSteps([`Merge HobbyHub#913: ${PR_STEP}`], { pulls: { 'HobbyHub/913': merged } })
   assert.deepEqual(done.conversations[0].steps, { count: 1, current: null })
   const none = await readOneIssue({ comments: [byBot(handOffWith(goodLink))] })
   assert.equal(none.conversations[0].steps, null)
@@ -622,7 +653,7 @@ test('every step done, no block, or no hand-off', async () => {
 test('a step whose link is not safe stays the current step, without a button, and is not read', async () => {
   const calls = []
   const r = await readWithSteps(['Merge it: https://github.com/stranger/x/pull/1', `Then: ${PR_STEP}`], { calls })
-  assert.deepEqual(r.conversations[0].steps.current, { number: 1, text: 'Merge it', url: null })
+  assert.deepEqual(r.conversations[0].steps.current, { number: 1, text: 'Merge it', url: null, waitsFor: null })
   assert.deepEqual(calls, [])
 })
 
@@ -631,10 +662,10 @@ test('a handed-off issue knows the open issues that block it', async () => {
     { number: 940, state: 'open', repository_url: 'https://api.github.com/repos/vanoorschot-dev/webserver' },
     { number: 941, state: 'closed', repository_url: 'https://api.github.com/repos/vanoorschot-dev/link-pilot' }
   ]
-  const r = await readWithSteps([`Merge HobbyHub#913: ${PR_STEP}`], { pulls: { 913: { state: 'open' } }, blockedBy })
+  const r = await readWithSteps([`Merge HobbyHub#913: ${PR_STEP}`], { pulls: { 'HobbyHub/913': { state: 'open' } }, blockedBy })
   assert.deepEqual(r.conversations[0].blockedBy, [{ fullName: 'vanoorschot-dev/webserver', number: 940 }])
   // GitHub refuses the read: unknown (null), and the repo still loads
-  const refused = await readWithSteps([`Merge HobbyHub#913: ${PR_STEP}`], { pulls: { 913: { state: 'open' } }, blockedBy: () => { throw new Error('GitHub answered 403') } })
+  const refused = await readWithSteps([`Merge HobbyHub#913: ${PR_STEP}`], { pulls: { 'HobbyHub/913': { state: 'open' } }, blockedBy: () => { throw new Error('GitHub answered 403') } })
   assert.equal(refused.conversations[0].blockedBy, null)
   // a question: not read
   const calls = []

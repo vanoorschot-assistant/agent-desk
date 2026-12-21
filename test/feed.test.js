@@ -440,6 +440,10 @@ test("a hand-off's current step: its own words, its link, and which step it is",
   // held: under the Secretary
   const held = waitingInput([conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, steps, blockedBy: [{ fullName: 'vanoorschot-dev/link-pilot', number: 940 }] })])
   assert.deepEqual(buildFeed('owner', held).held.map((h) => h.text), ['step 2 of 3 on link-pilot#901: blocked by link-pilot#940'])
+  const closed = waitingInput([conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, steps: { count: 3, current: { ...steps.current, waitsFor: 'closed without merging' } } })])
+  assert.deepEqual(buildFeed('owner', closed).waiting, [])
+  assert.deepEqual(buildFeed('owner', closed).held.map((h) => h.text), ['step 2 of 3 on link-pilot#901: closed without merging'])
+  assert.deepEqual(buildFeed('public', closed).held, [])
 
   // The public feed only counts: no step text, no links.
   const pub = buildFeed('public', inp)

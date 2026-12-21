@@ -363,40 +363,56 @@ function compareOf(url, config) {
 const PULL_PATH = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:\/|$)/
 
 // Whether GitHub shows a step as done: a pull request link once that pull
-// request is merged or closed; a compare link once a pull request exists for
-// its branch. Any other step can't be checked, so it is never done here.
+// request is merged; a compare link once an open or merged pull request
+// exists for its branch. Any other step can't be checked, so it is never
+// done here.
+//
+// `waitsFor` says why a step that isn't done can't be done now: a pull
+// request closed without merging (there is nothing left to merge), or one in
+// a repo with the review gate whose gate isn't green yet (read as for the
+// merge row). The step is then held under the Secretary.
+//
 // A failed read counts as not done: the step stays the current one rather
 // than the desk skipping it.
-async function stepDone(gh, step, config) {
-  if (!step.url) return false
+const NOT_DONE = { done: false, waitsFor: null }
+async function stepState(gh, step, config) {
+  if (!step.url) return NOT_DONE
   const url = new URL(step.url)
   try {
     const pull = url.pathname.match(PULL_PATH)
-    if (pull) {
-      const [, owner, name, number] = pull
-      return (await gh.get(`/repos/${owner}/${name}/pulls/${number}`, owner)).state === 'closed'
-    }
+    if (pull) return await pullStepState(gh, pull.slice(1), config)
     if (isCompare(url)) {
       const [, owner, name] = url.pathname.split('/')
       const { head } = compareOf(url, config)
-      const found = await gh.get(`/repos/${owner}/${name}/pulls?head=${encodeURIComponent(head)}&state=all&per_page=1`, owner)
-      return found.length > 0
+      const found = await gh.get(`/repos/${owner}/${name}/pulls?head=${encodeURIComponent(head)}&state=all&per_page=100`, owner)
+      return { done: found.some((pr) => pr.state === 'open' || pr.merged_at), waitsFor: null }
     }
   } catch {
-    return false
+    return NOT_DONE
   }
-  return false
+  return NOT_DONE
+}
+
+// stepState for a link to pull request `number` of `owner/name`.
+async function pullStepState(gh, [owner, name, number], config) {
+  const pr = await gh.get(`/repos/${owner}/${name}/pulls/${number}`, owner)
+  if (pr.merged_at) return { done: true, waitsFor: null }
+  if (pr.state === 'closed') return { done: false, waitsFor: 'closed without merging' }
+  if (!gateRuns(`${owner}/${name}`, config)) return NOT_DONE
+  const gate = await readGate(gh, `/repos/${owner}/${name}`, owner, pr.head?.sha)
+  return { done: false, waitsFor: gate.state === 'success' ? null : `review-gate not green yet (${gate.reason || gate.state})` }
 }
 
 // The step of a hand-off to show now: `{ count, current }`, with `current`
-// the first step that isn't done (`{ number, text, url }`), or null when
-// GitHub shows every step done. Null without a block. Steps are checked in
-// order and only up to the first one that isn't done.
+// the first step that isn't done (`{ number, text, url, waitsFor }`), or
+// null when GitHub shows every step done. Null without a block. Steps are
+// checked in order and only up to the first one that isn't done.
 async function currentStep(gh, body, config) {
   const steps = stepsIn(body, config)
   if (!steps) return null
   for (const [i, step] of steps.entries()) {
-    if (!(await stepDone(gh, step, config))) return { count: steps.length, current: { number: i + 1, ...step } }
+    const { done, waitsFor } = await stepState(gh, step, config)
+    if (!done) return { count: steps.length, current: { number: i + 1, ...step, waitsFor } }
   }
   return { count: steps.length, current: null }
 }

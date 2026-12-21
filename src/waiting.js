@@ -10,15 +10,17 @@
 //            GitHub doesn't show as done
 //   answer   anything with the label whose newest bot comment is not a hand-off
 //   install  an item with the install label whose change is in (readRepo
-//            keeps only closed issues and merged pull requests); two for the
-//            same runbook file are one line, and only the oldest is shown
+//            keeps only closed issues and merged pull requests); those for
+//            the same runbook file are one line for the newest of them; only
+//            the oldest such line is his, the others are held
 //   drag     a Backlog card that nothing open blocks (readBoard picks them)
 //
 // - A merge, open, step or install line that has to wait is not his: it is
 //   `held` under the Secretary, with why: an open issue blocks it, its card
-//   is In progress, an earlier install comes first, or (an install) there
-//   is no hand-off yet. An answer is never held: answering is what she waits
-//   for.
+//   is In progress, an earlier install comes first, (an install) there is no
+//   hand-off yet, or (a step) its pull request was closed without merging
+//   or its review gate isn't green yet. An answer is never held: answering
+//   is what she waits for.
 // - A hand-off whose pull request has no green gate is not his yet: the
 //   Secretary's own pull requests without a green gate are her list,
 //   `fixing`, with the gate's reason.
@@ -72,7 +74,7 @@ function settle(line, members, inProgress) {
   // (not found in its events), since the item was opened.
   const opened = line.action === 'merge' ? line.item.createdAt : null
   const at = newest([labelAt, opened]) ?? line.item.createdAt
-  const reason = line.action === 'answer' ? null : waitsFor(members, inProgress)
+  const reason = line.action === 'answer' ? null : (waitsFor(members, inProgress) ?? line.step?.waitsFor ?? null)
   return reason ? { held: { ...line, at, reason } } : { line: { ...line, at } }
 }
 
