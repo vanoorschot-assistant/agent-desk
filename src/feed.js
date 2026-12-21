@@ -63,6 +63,9 @@ function verdictsOn(pr) {
   return `${name}#${number}`
 }
 
+// The issues an install line is for: its item, and those it also covers.
+const installRefs = (line) => [line.item, ...line.also].map(ref).join(' and ')
+
 // The row of each next step. A step without a link has no button
 // (`url` and `action` null): the desk never makes a link up itself.
 const STEPS = {
@@ -78,15 +81,24 @@ const STEPS = {
     url: item.compare.url,
     action: item.compare.url ? 'Open PR' : null
   }),
+  // The step's own words from the hand-off, as the title.
+  step: (item, line) => ({
+    title: line.step.text,
+    meta: `step ${line.step.number} of ${line.steps} in the hand-off on ${ref(item)} — ${item.title}`,
+    url: line.step.url,
+    action: line.step.url ? 'Open' : null
+  }),
   answer: (item) => ({
     title: `Answer ${ref(item)} — ${item.botFirstLine || item.title}`,
     meta: item.botFirstLine ? item.title : 'the agents need your answer',
     url: item.botCommentUrl ?? item.url,
     action: 'Answer'
   }),
-  install: (item) => ({
-    title: `Desktop session: install ${ref(item)} — ${item.title}`,
-    meta: item.runbook ? 'install it on the VM, then post your report' : 'no runbook step named in the hand-off',
+  // What ends the row: his report, after which the Secretary takes the
+  // install label off.
+  install: (item, line) => ({
+    title: `Desktop session: install ${installRefs(line)} — ${item.title}`,
+    meta: `${item.runbook ? 'install it on the VM, then' : 'no runbook step named in the hand-off; when installed,'} post your report starting with "Installed" on ${installRefs(line)}`,
     url: item.runbook,
     action: item.runbook ? 'Runbook' : null
   }),
@@ -100,10 +112,21 @@ const STEPS = {
 
 // One row of "your next step" (owner only).
 function nextStepItem(line) {
-  const row = STEPS[line.action](line.item)
+  const row = STEPS[line.action](line.item, line)
   const closes = line.closes.length ? ` · closes ${line.closes.map(ref).join(', ')}` : ''
   return { kind: line.action, ...row, meta: `${row.meta}${closes}`, at: line.at }
 }
+
+// What a held line would have asked of him, for the Secretary's list.
+const HELD = {
+  merge: (line) => `merge PR ${ref(line.item)}`,
+  open: (line) => `open the pull request for ${ref(line.item)}`,
+  step: (line) => `step ${line.step.number} of ${line.steps} on ${ref(line.item)}`,
+  install: (line) => `install ${installRefs(line)}`
+}
+
+// One line of what waits under the Secretary (owner only).
+const heldItem = (line) => ({ text: `${HELD[line.action](line)}: ${line.reason}`, at: line.at, url: line.item.url })
 
 // Public names for Healthchecks checks; first match wins.
 const HEALTH_NAMES = [
@@ -168,7 +191,7 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   }
 
   // --- Sebastiaan's next steps -------------------------------------------------
-  const { lines: waitingLines, queued, fixing: fixingLines } = nextSteps(repos, snapshot?.board)
+  const { lines: waitingLines, queued, fixing: fixingLines, held: heldLines } = nextSteps(repos, snapshot?.board)
   const waitingFor = waitingLines.filter(countsAsWaiting)
   const queuedRefs = queued.map((q) => `${q.repo.name}#${q.number} (${clock(q.at, timeZone)})`)
   // The time of his answer is owner-only, like its text.
@@ -307,6 +330,8 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   const waitingNotShown = owner ? Math.max(0, waitingLines.length - WAITING_SHOWN) : 0
   // What the Secretary is still fixing before a pull request can be merged.
   const fixing = owner ? fixingLines.map((f) => ({ text: `fixing PR ${ref(f.item)}: ${f.reason}`, at: f.item.createdAt, url: f.item.url })) : []
+  // What would be his step but has to wait, shown under the Secretary.
+  const held = owner ? heldLines.map(heldItem) : []
 
   // --- agent events and plan limits --------------------------------------------
   const recent = agents.recent.map((e) => ({ at: e.at, ...describeAgentEvent(e, e.repo ? (repoLabel(e.repo) ?? 'a private repo') : null) }))
@@ -332,6 +357,7 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     waiting,
     waitingNotShown,
     fixing,
+    held,
     map,
     activity,
     recent,

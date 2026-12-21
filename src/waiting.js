@@ -1,32 +1,45 @@
 // Sebastiaan's next steps, from what readRepo found (the open conversations
-// and the items with the install label) and the board's Backlog cards.
+// and the items with the install label) and the board (readBoard).
 //
-// Each line is one action, in this order:
+// A line is something he can do now, without waiting for anything. Each line
+// is one action, in this order:
 //   merge    an open team pull request whose review gate is green
 //   open     the Secretary's hand-off has a compare link, and no pull request
 //            is open for it yet
+//   step     the hand-off lists his steps ("Your steps:"): the first one
+//            GitHub doesn't show as done
 //   answer   anything with the label whose newest bot comment is not a hand-off
 //   install  an item with the install label whose change is in (readRepo
-//            keeps only closed issues and merged pull requests)
+//            keeps only closed issues and merged pull requests); two for the
+//            same runbook file are one line, and only the oldest is shown
 //   drag     a Backlog card that nothing open blocks (readBoard picks them)
 //
+// - A merge, open, step or install line that has to wait is not his: it is
+//   `held` under the Secretary, with why: an open issue blocks it, its card
+//   is In progress, an earlier install comes first, or (an install) there
+//   is no hand-off yet. An answer is never held: answering is what she waits
+//   for.
 // - A hand-off whose pull request has no green gate is not his yet: the
 //   Secretary's own pull requests without a green gate are her list,
 //   `fixing`, with the gate's reason.
-// - His answer after the label takes a merge, open or answer line off at
-//   once: the doorbell only removes the label at its next run. It is queued
-//   for the Secretary then.
+// - His answer after the label takes a merge, open, step or answer line off
+//   at once: the doorbell only removes the label at its next run. It is
+//   queued for the Secretary then.
 // - An issue and the pull request that closes it are one line.
 
 import { itemKey, newest } from './github.js'
 
-const ORDER = ['merge', 'open', 'answer', 'install', 'drag']
+const ORDER = ['merge', 'open', 'step', 'answer', 'install', 'drag']
 
 // The steps that make him "waiting": work that is stuck until he acts. A
 // drag line is a suggestion from the Backlog, there nearly always, so it
 // doesn't count.
-const WAITING = new Set(['merge', 'open', 'answer', 'install'])
+const WAITING = new Set(['merge', 'open', 'step', 'answer', 'install'])
 export const countsAsWaiting = (line) => WAITING.has(line.action)
+
+// "name#12" of a blocker (`{ fullName, number }`) and of an item.
+const blockerRef = ({ fullName, number }) => `${fullName.split('/').pop()}#${number}`
+const itemRef = (item) => `${item.repo.name}#${item.number}`
 
 // The open pull requests of an issue: those that say they close it, and the
 // one from the branch of its compare link. Only the bot's and Sebastiaan's
@@ -36,8 +49,19 @@ function pullsOf(issue, pulls) {
   return pulls.filter((p) => p.fromTeam && (p.closes.includes(issue.key) || (issue.compare?.head && p.repoKey === issue.repoKey && p.head === issue.compare.head)))
 }
 
-// One line, or one queued answer when Sebastiaan answered after the label.
-function settle(line, members) {
+// Why a line for these items has to wait, or null when he can do it now.
+// `blockedBy` null means GitHub didn't say what blocks it.
+function waitsFor(members, inProgress) {
+  if (members.some((m) => inProgress.has(m.key))) return 'the Secretary is still working on it (card In progress)'
+  if (members.some((m) => m.blockedBy === null)) return 'could not read what blocks it on GitHub'
+  const blockers = members.flatMap((m) => m.blockedBy ?? [])
+  if (blockers.length) return `blocked by ${blockers.map(blockerRef).join(', ')}`
+  return null
+}
+
+// One line, one queued answer when Sebastiaan answered after the label, or
+// one held line when it has to wait.
+function settle(line, members, inProgress) {
   const labelAt = newest(members.filter((m) => m.labelled).map((m) => m.labelAt))
   const answeredBy = members.filter((m) => m.ownerAnsweredAt).sort((a, b) => Date.parse(b.ownerAnsweredAt) - Date.parse(a.ownerAnsweredAt))[0]
   if (labelAt && answeredBy && Date.parse(answeredBy.ownerAnsweredAt) > Date.parse(labelAt)) {
@@ -48,7 +72,8 @@ function settle(line, members) {
   // (not found in its events), since the item was opened.
   const opened = line.action === 'merge' ? line.item.createdAt : null
   const at = newest([labelAt, opened]) ?? line.item.createdAt
-  return { line: { ...line, at } }
+  const reason = line.action === 'answer' ? null : waitsFor(members, inProgress)
+  return reason ? { held: { ...line, at, reason } } : { line: { ...line, at } }
 }
 
 // What a labelled item that isn't a green pull request asks of him, or null
@@ -59,6 +84,38 @@ function labelledAction(item, pulls) {
   return null
 }
 
+// The install items as lines, oldest change first: items whose runbook link
+// is the same file (anchors aside) are one line, for the newest merged one,
+// naming the others in `also`.
+function installLines(installs) {
+  const byChange = (a, b) => Date.parse(a.mergedAt ?? a.createdAt) - Date.parse(b.mergedAt ?? b.createdAt)
+  const groups = new Map()
+  for (const item of [...installs].sort(byChange)) {
+    const file = item.runbook?.split('#')[0] ?? item.key
+    groups.set(file, [...(groups.get(file) ?? []), item])
+  }
+  return [...groups.values()]
+    .map((members) => {
+      const item = members.at(-1)
+      return { action: 'install', item, also: members.slice(0, -1).reverse(), members, closes: [], at: item.labelAt ?? item.createdAt }
+    })
+    .sort((a, b) => byChange(a.members[0], b.members[0]))
+}
+
+// Only the oldest install is his: the others wait for it. It has to wait
+// itself as any line does, and also while one of its items has no hand-off.
+function settleInstalls(installs, inProgress) {
+  const lines = installLines(installs)
+  const first = lines[0] && [lines[0].item, ...lines[0].also].map(itemRef).join(' and ')
+  return lines.map(({ members, ...line }, i) => {
+    const reason =
+      i > 0
+        ? `waits for ${first} to be installed first`
+        : (waitsFor(members, inProgress) ?? (members.some((m) => !m.handedOff) ? 'no hand-off yet' : null))
+    return reason ? { held: { ...line, reason } } : { line }
+  })
+}
+
 // By action, then longest waiting first; drag keeps the board's order.
 function byStep(a, b) {
   const rank = ORDER.indexOf(a.action) - ORDER.indexOf(b.action)
@@ -66,42 +123,54 @@ function byStep(a, b) {
   return Date.parse(a.at) - Date.parse(b.at)
 }
 
+const oldestFirst = (a, b) => Date.parse(a.at) - Date.parse(b.at)
+
+// `board` is readBoard's `{ cards, inProgress }`, or null when there is none
+// or it could not be read: then no card is known to be In progress.
 export function nextSteps(repos, board = null) {
-  const items = repos.flatMap((r) =>
-    (r.conversations ?? []).map((c) => ({ ...c, repo: r.repo, repoKey: r.repo.fullName.toLowerCase(), key: itemKey(r.repo.fullName, c.number) }))
-  )
+  const inProgress = new Set(board?.inProgress ?? [])
+  const withRepo = (r, c) => ({ ...c, repo: r.repo, repoKey: r.repo.fullName.toLowerCase(), key: itemKey(r.repo.fullName, c.number) })
+  const items = repos.flatMap((r) => (r.conversations ?? []).map((c) => withRepo(r, c)))
   const pulls = items.filter((c) => c.kind === 'pr')
   const labelledIssues = items.filter((c) => c.labelled && c.kind === 'issue')
   const results = []
   const done = new Set()
 
+  // A hand-off with his steps: its current step is the issue's line, also
+  // for the pull requests that close it. When GitHub shows every step done,
+  // the issue goes on as without steps (a merge once its gate is green).
+  for (const issue of labelledIssues.filter((i) => i.handedOff && i.steps?.current)) {
+    const members = [issue, ...pullsOf(issue, pulls)]
+    for (const m of members) done.add(m.key)
+    results.push(settle({ action: 'step', item: issue, step: issue.steps.current, steps: issue.steps.count, closes: [] }, members, inProgress))
+  }
+
   // Pull requests with a green gate, drafts too (he marks them ready, then
   // merges). The labelled issues they close go on the same line.
-  for (const pr of pulls.filter((p) => p.fromTeam && p.gate?.state === 'success')) {
+  for (const pr of pulls.filter((p) => p.fromTeam && p.gate?.state === 'success' && !done.has(p.key))) {
     const issues = labelledIssues.filter((i) => pullsOf(i, [pr]).length)
     for (const m of [pr, ...issues]) done.add(m.key)
-    results.push(settle({ action: 'merge', item: pr, closes: issues }, [pr, ...issues]))
+    results.push(settle({ action: 'merge', item: pr, closes: issues }, [pr, ...issues], inProgress))
   }
 
   for (const item of items.filter((c) => c.labelled && !done.has(c.key))) {
     const action = labelledAction(item, pulls)
-    if (action) results.push(settle({ action, item, closes: [] }, [item]))
+    if (action) results.push(settle({ action, item, closes: [] }, [item], inProgress))
   }
 
-  const installs = repos.flatMap((r) => (r.installs ?? []).map((i) => ({ ...i, repo: r.repo })))
-  const lines = [
-    ...results.filter((r) => r.line).map((r) => r.line),
-    ...installs.map((item) => ({ action: 'install', item, closes: [], at: item.labelAt ?? item.createdAt })),
-    ...(board ?? []).map((item) => ({ action: 'drag', item, closes: [], at: item.at }))
-  ]
+  const installs = repos.flatMap((r) => (r.installs ?? []).map((i) => withRepo(r, i)))
+  const settled = [...results, ...settleInstalls(installs, inProgress)]
+  const lines = [...settled.filter((r) => r.line).map((r) => r.line), ...(board?.cards ?? []).map((item) => ({ action: 'drag', item, closes: [], at: item.at }))]
 
   return {
     lines: lines.sort(byStep),
-    queued: results.filter((r) => r.queued).map((r) => r.queued).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)),
+    queued: settled.filter((r) => r.queued).map((r) => r.queued).sort(oldestFirst),
     // The Secretary's pull requests without a green gate, oldest first.
     fixing: pulls
       .filter((p) => p.bySecretary && p.gate?.state !== 'success')
       .map((p) => ({ item: p, reason: p.gate?.reason || 'no review-gate status yet' }))
-      .sort((a, b) => Date.parse(a.item.createdAt) - Date.parse(b.item.createdAt))
+      .sort((a, b) => Date.parse(a.item.createdAt) - Date.parse(b.item.createdAt)),
+    // What would be his but has to wait, oldest first.
+    held: settled.filter((r) => r.held).map((r) => r.held).sort(oldestFirst)
   }
 }

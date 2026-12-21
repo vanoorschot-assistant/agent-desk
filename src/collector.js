@@ -25,17 +25,18 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
     leftOutLogged = keys
   }
 
-  // The Backlog cards to drag to Ready, or null. When the board can't be
-  // read there are none, rather than old ones that may be in Ready by now;
-  // that is logged once until a read works again.
+  // The Backlog cards to drag to Ready and the cards In progress (readBoard),
+  // or null. When the board can't be read neither is known, rather than old
+  // ones that may have moved by now; that is logged once until a read works
+  // again.
   async function readBoardCards() {
     if (!config.board) return null
     try {
-      const cards = await readBoard(gh, config.board)
+      const board = await readBoard(gh, config.board)
       boardFailing = false
-      return cards
+      return board
     } catch (e) {
-      if (!boardFailing) log.warn(`agent-desk: board: ${e.message}; no cards to drag until it can be read`)
+      if (!boardFailing) log.warn(`agent-desk: board: ${e.message}; no cards to drag, and no cards known to be In progress, until it can be read`)
       boardFailing = true
       return null
     }

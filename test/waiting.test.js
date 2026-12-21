@@ -10,32 +10,39 @@ const handedOff = (over = {}) => conversation({ number: 952, labelled: true, lab
 // Her pull request from the branch of that compare link.
 const herPr = (over = {}) => conversation({ kind: 'pr', number: 963, createdAt: ago(10), head: 'vanoorschot-assistant:b1', bySecretary: true, ...over })
 const card = (number, at) => ({ repo: { fullName: 'vanoorschot-dev/assistant', name: 'assistant' }, number, title: 'Example card', url: `u${number}`, at, boardUrl: 'board' })
+// The board as readBoard gives it.
+const board = (cards = [], inProgress = []) => ({ cards, inProgress })
+// An item with the install label whose change is in, handed off.
+const install = (number, over = {}) => ({ kind: 'issue', number, title: 'Example install', url: `u${number}`, createdAt: ago(600), mergedAt: ago(100), labelAt: null, runbook: null, handedOff: true, blockedBy: [], ...over })
 const short = ({ lines, queued, fixing }) => ({
   lines: lines.map((l) => [l.action, l.item.number, l.closes.map((i) => i.number).join(',') || null, l.at]),
   queued: queued.map((q) => [q.repo.name, q.number, q.at]),
   fixing: fixing.map((f) => [f.item.number, f.reason])
 })
+const heldOf = ({ held }) => held.map((h) => [h.action, h.item.number, h.reason])
 
 test('nothing to do without the label, a green gate, an install or a board', () => {
-  assert.deepEqual(nextSteps([]), { lines: [], queued: [], fixing: [] })
+  assert.deepEqual(nextSteps([]), { lines: [], queued: [], fixing: [], held: [] })
   // An open pull request without the label or a gate: the agents are still busy with it.
   const busy = assistant([conversation({ kind: 'pr', number: 963, createdAt: ago(30) })])
-  assert.deepEqual(nextSteps([busy]), { lines: [], queued: [], fixing: [] })
+  assert.deepEqual(nextSteps([busy]), { lines: [], queued: [], fixing: [], held: [] })
 })
 
-test('every kind of step, in the order merge, open, answer, install, drag', () => {
+test('every kind of step, in the order merge, open, step, answer, install, drag', () => {
   const repo = assistant(
     [
       conversation({ number: 902, labelled: true, labelAt: ago(40), botFirstLine: 'Which port?' }),
       handedOff({ number: 901, labelAt: ago(50), compare: { ...compare, head: 'vanoorschot-assistant:b9' } }),
+      handedOff({ number: 907, labelAt: ago(45), compare: null, steps: { count: 1, current: { number: 1, text: 'Look at the page', url: null } } }),
       conversation({ kind: 'pr', number: 903, createdAt: ago(30), gate: gate('success') })
     ],
-    { installs: [{ kind: 'issue', number: 904, title: 'Example install', url: 'u904', createdAt: ago(500), labelAt: ago(20), runbook: null }] }
+    { installs: [install(904, { createdAt: ago(500), labelAt: ago(20) })] }
   )
-  assert.deepEqual(short(nextSteps([repo], [card(905, ago(1)), card(906, ago(900))])), {
+  assert.deepEqual(short(nextSteps([repo], board([card(905, ago(1)), card(906, ago(900))]))), {
     lines: [
       ['merge', 903, null, ago(30)],
       ['open', 901, null, ago(50)],
+      ['step', 907, null, ago(45)],
       ['answer', 902, null, ago(40)],
       ['install', 904, null, ago(20)],
       // the board's order, not the time
@@ -164,12 +171,110 @@ test('without a known label time it waits since it was opened', () => {
 })
 
 test('an install waits since its label, or since it was opened', () => {
-  const install = (number, labelAt) => ({ kind: 'issue', number, title: 'Example install', url: `u${number}`, createdAt: ago(600), labelAt, runbook: null })
-  const repo = assistant([], { installs: [install(901, ago(10)), install(902, null)] })
-  assert.deepEqual(short(nextSteps([repo])).lines, [['install', 902, null, ago(600)], ['install', 901, null, ago(10)]])
+  assert.deepEqual(short(nextSteps([assistant([], { installs: [install(901, { labelAt: ago(10) })] })])).lines, [['install', 901, null, ago(10)]])
+  assert.deepEqual(short(nextSteps([assistant([], { installs: [install(902)] })])).lines, [['install', 902, null, ago(600)]])
 })
 
 test('no board, or a board that could not be read: no cards to drag', () => {
   assert.deepEqual(nextSteps([assistant([])], null).lines, [])
-  assert.deepEqual(nextSteps([assistant([])], []).lines, [])
+  assert.deepEqual(nextSteps([assistant([])], board()).lines, [])
+})
+
+test('two installs: only the one whose change got in first is his, across repos', () => {
+  const web = repoResult({ fullName: 'vanoorschot-dev/webserver', private: true, installs: [install(931, { mergedAt: ago(200) })] })
+  const repo = assistant([], { installs: [install(901, { mergedAt: ago(50) }), install(902, { kind: 'pr', mergedAt: ago(100) })] })
+  const steps = nextSteps([repo, web])
+  assert.deepEqual(short(steps).lines, [['install', 931, null, ago(600)]])
+  assert.deepEqual(heldOf(steps), [
+    ['install', 902, 'waits for webserver#931 to be installed first'],
+    ['install', 901, 'waits for webserver#931 to be installed first']
+  ])
+  // once its label is gone, the next one is his
+  const next = nextSteps([repo])
+  assert.deepEqual(short(next).lines, [['install', 902, null, ago(600)]])
+  assert.deepEqual(heldOf(next), [['install', 901, 'waits for assistant#902 to be installed first']])
+})
+
+test('two installs for the same runbook file are one line, for the newest merged one', () => {
+  const file = 'https://github.com/vanoorschot-dev/assistant/blob/master/docs/runbook.md'
+  const repo = assistant([], {
+    installs: [
+      install(902, { mergedAt: ago(50), runbook: `${file}#step-9` }),
+      install(901, { mergedAt: ago(300), runbook: `${file}#step-4` }),
+      install(903, { mergedAt: ago(10), runbook: 'https://github.com/vanoorschot-dev/assistant/blob/master/docs/other.md' })
+    ]
+  })
+  const steps = nextSteps([repo])
+  assert.equal(steps.lines.length, 1)
+  assert.equal(steps.lines[0].item.number, 902)
+  assert.equal(steps.lines[0].item.runbook, `${file}#step-9`)
+  assert.deepEqual(steps.lines[0].also.map((i) => i.number), [901])
+  // the other file waits for both
+  assert.deepEqual(heldOf(steps), [['install', 903, 'waits for assistant#902 and assistant#901 to be installed first']])
+  // without a runbook, two items are never one line
+  const bare = nextSteps([assistant([], { installs: [install(901, { mergedAt: ago(300) }), install(902, { mergedAt: ago(50) })] })])
+  assert.deepEqual(bare.lines.map((l) => [l.item.number, l.also.length]), [[901, 0]])
+})
+
+test('an install that has to wait is held under the Secretary, never his', () => {
+  const held = (over, inProgress = []) => {
+    const steps = nextSteps([assistant([], { installs: [install(901, over)] })], board([], inProgress))
+    return [steps.lines.length, heldOf(steps)]
+  }
+  assert.deepEqual(held({ blockedBy: [{ fullName: 'vanoorschot-dev/webserver', number: 940 }] }), [0, [['install', 901, 'blocked by webserver#940']]])
+  assert.deepEqual(held({ handedOff: false }), [0, [['install', 901, 'no hand-off yet']]])
+  assert.deepEqual(held({ blockedBy: null }), [0, [['install', 901, 'could not read what blocks it on GitHub']]])
+  assert.deepEqual(held({}, ['vanoorschot-dev/assistant#901']), [0, [['install', 901, 'the Secretary is still working on it (card In progress)']]])
+})
+
+test('a handed-off item blocked by an open issue, or whose card is In progress, is held', () => {
+  const blocker = [{ fullName: 'vanoorschot-dev/assistant', number: 950 }]
+  // open
+  const open = nextSteps([assistant([handedOff({ blockedBy: blocker })])])
+  assert.deepEqual(open.lines, [])
+  assert.deepEqual(heldOf(open), [['open', 952, 'blocked by assistant#950']])
+  // merge: the issue the pull request closes is blocked, or the pull request's card is In progress
+  const merge = nextSteps([assistant([handedOff({ blockedBy: blocker }), herPr({ gate: gate('success') })])])
+  assert.deepEqual(merge.lines, [])
+  assert.deepEqual(heldOf(merge), [['merge', 963, 'blocked by assistant#950']])
+  const working = nextSteps([assistant([handedOff(), herPr({ gate: gate('success') })])], board([], ['vanoorschot-dev/assistant#963']))
+  assert.deepEqual(heldOf(working), [['merge', 963, 'the Secretary is still working on it (card In progress)']])
+  // a held line still keeps its time
+  assert.equal(open.held[0].at, ago(90))
+})
+
+test('a question is always his, also when blocked or In progress: answering is what she waits for', () => {
+  const question = conversation({ number: 902, labelled: true, labelAt: ago(40), blockedBy: [{ fullName: 'vanoorschot-dev/assistant', number: 950 }] })
+  const steps = nextSteps([assistant([question])], board([], ['vanoorschot-dev/assistant#902']))
+  assert.deepEqual(short(steps).lines, [['answer', 902, null, ago(40)]])
+  assert.deepEqual(steps.held, [])
+})
+
+test('without a board, no card is known to be In progress', () => {
+  assert.deepEqual(short(nextSteps([assistant([handedOff()])], null)).lines, [['open', 952, null, ago(90)]])
+})
+
+// Steps as readRepo reads them from a hand-off.
+const stepsAt = (number, count = 3, url = 'https://github.com/SebastiaanvanOorschot/HobbyHub/pull/913') => ({ count, current: { number, text: 'Merge HobbyHub#913', url } })
+
+test('a hand-off with steps: the current step is the line, instead of open or merge', () => {
+  const steps = nextSteps([assistant([handedOff({ steps: stepsAt(2) }), herPr({ gate: gate('success') })])])
+  assert.deepEqual(short(steps).lines, [['step', 952, null, ago(90)]])
+  assert.deepEqual(steps.lines[0].step, stepsAt(2).current)
+  assert.equal(steps.lines[0].steps, 3)
+  assert.deepEqual(steps.held, [])
+})
+
+test('every step done: the issue goes on as without steps', () => {
+  const done = { count: 2, current: null }
+  assert.deepEqual(short(nextSteps([assistant([handedOff({ steps: done }), herPr({ gate: gate('success') })])])).lines, [['merge', 963, '952', ago(10)]])
+  assert.deepEqual(short(nextSteps([assistant([handedOff({ steps: done })])])).lines, [['open', 952, null, ago(90)]])
+})
+
+test('a step is held like any line, and his answer after the label queues it', () => {
+  const blocked = nextSteps([assistant([handedOff({ steps: stepsAt(1), blockedBy: [{ fullName: 'vanoorschot-dev/assistant', number: 950 }] })])])
+  assert.deepEqual(blocked.lines, [])
+  assert.deepEqual(heldOf(blocked), [['step', 952, 'blocked by assistant#950']])
+  const answered = nextSteps([assistant([handedOff({ steps: stepsAt(1), ownerAnsweredAt: ago(5) })])])
+  assert.deepEqual(short(answered), { lines: [], queued: [['assistant', 952, ago(5)]], fixing: [] })
 })
