@@ -63,7 +63,9 @@ export function authorRole(pr, by, config, paShas) {
 const WHO = { me: 'Sebastiaan', pa: 'PA', assistant: 'assistant', reviewer: 'reviewer', builder: 'builder' }
 
 // One GitHub event as an activity line. Returns null for events we don't show.
-// `text` is the full line; `publicText` is what the public feed may show.
+// `text` is the full line; `publicText` is what the public feed may show;
+// `publicPlain` is that line without titles or branch names, for when those
+// name a private repo.
 // `prs` is what the pull-request list knows per number: the event feed itself
 // leaves out titles and whether a PR was merged. `issueTitles` is the current
 // title per issue number, from the issue list.
@@ -71,7 +73,11 @@ export function describeEvent(ev, repo, config, paShas, prs = new Map(), issueTi
   const p = ev.payload ?? {}
   const by = ev.actor?.login
   const hidden = (what) => `${what} · private repo`
-  const show = (full, generic, publicFull = full) => ({ text: full, publicText: repo.private ? hidden(generic) : publicFull })
+  const show = (full, generic, publicFull = full, plain = publicFull) => ({
+    text: full,
+    publicText: repo.private ? hidden(generic) : publicFull,
+    publicPlain: repo.private ? hidden(generic) : plain
+  })
   let role
   let line
 
@@ -82,7 +88,8 @@ export function describeEvent(ev, repo, config, paShas, prs = new Map(), issueTi
       const n = p.size ?? p.commits?.length
       const branch = String(p.ref ?? '').replace('refs/heads/', '')
       const commits = n ? `${n} commit${n === 1 ? '' : 's'}` : 'commits'
-      line = show(`pushed ${commits} to ${repo.name}/${branch}`, `pushed ${commits}`)
+      const full = `pushed ${commits} to ${repo.name}/${branch}`
+      line = show(full, `pushed ${commits}`, full, `pushed ${commits} to ${repo.name}`)
       break
     }
     case 'PullRequestEvent': {
@@ -91,17 +98,18 @@ export function describeEvent(ev, repo, config, paShas, prs = new Map(), issueTi
       const pr = { ...known, ...p.pull_request }
       // The payload keeps the title from when the event happened; the list has
       // the current one, so a renamed title (e.g. one that named a private
-      // repo) doesn't come back. The payload's is only for PRs the list lacks.
-      const title = known.title ?? pr.title ?? ''
+      // repo) doesn't come back. For a PR the list lacks, only the owner's
+      // line falls back to the payload's title.
       const ref = `${repo.name}#${number}`
-      const withTitle = (verb) => (title ? `${verb} ${ref} — ${title}` : `${verb} ${ref}`)
+      const withTitle = (verb, title) => (title ? `${verb} ${ref} — ${title}` : `${verb} ${ref}`)
+      const lineFor = (verb, generic) => show(withTitle(verb, known.title ?? pr.title), generic, withTitle(verb, known.title), withTitle(verb))
       if (p.action === 'opened') {
         role = authorRole(known, by, config, paShas)
-        line = show(withTitle('opened'), 'opened a PR')
+        line = lineFor('opened', 'opened a PR')
       } else if (p.action === 'merged' || (p.action === 'closed' && (pr.merged || known.mergedAt))) {
         // Newer event payloads say 'merged'; older ones 'closed' plus a flag.
         role = roleOf(by, config)
-        line = show(withTitle('merged'), 'merged a PR')
+        line = lineFor('merged', 'merged a PR')
       } else return null
       break
     }
@@ -125,7 +133,7 @@ export function describeEvent(ev, repo, config, paShas, prs = new Map(), issueTi
         // list's current title; the owner's line may fall back to the payload's.
         const current = issueTitles.get(issue.number)
         const withTitle = (title) => (title ? `created ${ref} — ${title}` : `created ${ref}`)
-        line = show(withTitle(current ?? issue.title), 'created a task', withTitle(current))
+        line = show(withTitle(current ?? issue.title), 'created a task', withTitle(current), withTitle())
       } else if (p.action === 'closed') line = show(`closed ${ref}`, 'closed a task')
       else return null
       break
@@ -344,7 +352,8 @@ export async function readRepo(gh, fullName, config, now = Date.now()) {
     conversations,
     mergedPrs7d: mergedPrs.length,
     closedIssues7d: closedIssues.length,
-    latestMerged: mergedPrs.sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at))[0] ?? null,
+    // Newest first: the collector takes the newest the public may see as its story.
+    recentMerged: mergedPrs.sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at)),
     paLastAt: paCommits[0]?.commit?.author?.date ?? null,
     paShas,
     prs,

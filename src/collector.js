@@ -5,12 +5,15 @@
 
 import { readRepo, readThread } from './github.js'
 import { readHealth } from './healthchecks.js'
-import { assertNoPrivateNames, buildFeed } from './feed.js'
+import { assertNoPrivateNames, buildFeed, namesPrivateRepo, startingFeed } from './feed.js'
+
+// How many of the newest merged pull requests are tried as the story.
+const STORY_TRIES = 5
 
 export function createCollector({ config, gh, usage, events, onFeeds = () => {}, fetchImpl = globalThis.fetch, log = console }) {
   const state = { snapshot: null, health: null, feeds: null, lastError: null, lastRunAt: null }
   const repoCache = new Map() // fullName -> last good readRepo result
-  const threadCache = new Map() // "repo#number@merged_at" -> thread
+  const threadCache = new Map() // "repo#number@merged_at" -> { thread, names: does it name a private repo }
 
   async function readRepos(names, now) {
     const results = await Promise.allSettled(names.map((r) => readRepo(gh, r, config, now)))
@@ -24,22 +27,35 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
   async function snapshotFromCache() {
     const repos = config.repos.map((r) => repoCache.get(r)).filter(Boolean)
 
-    // The most recently merged pull request becomes the "one task" story.
-    const latest = repos
-      .filter((r) => r.latestMerged)
-      .sort((a, b) => Date.parse(b.latestMerged.merged_at) - Date.parse(a.latestMerged.merged_at))[0]
-    let thread = state.snapshot?.thread ?? null
-    if (latest) {
-      const key = `${latest.repo.fullName}#${latest.latestMerged.number}@${latest.latestMerged.merged_at}`
+    // The most recently merged pull request becomes the "one task" story,
+    // unless a public repo's story names a private repo (its title, or a
+    // comment that links an issue there): then the next one. A private
+    // repo's story is shown hidden, so it never leaks.
+    const candidates = repos
+      .flatMap((r) => r.recentMerged.map((pr) => ({ r, pr, key: `${r.repo.fullName}#${pr.number}@${pr.merged_at}` })))
+      .sort((a, b) => Date.parse(b.pr.merged_at) - Date.parse(a.pr.merged_at))
+      .slice(0, STORY_TRIES)
+    for (const key of threadCache.keys()) if (!candidates.some((c) => c.key === key)) threadCache.delete(key)
+
+    let thread = candidates.length ? null : (state.snapshot?.thread ?? null)
+    for (const { r, pr, key } of candidates) {
       if (!threadCache.has(key)) {
         try {
-          threadCache.clear()
-          threadCache.set(key, await readThread(gh, latest.repo, latest.latestMerged, config, latest.paShas))
+          const read = await readThread(gh, r.repo, pr, config, r.paShas)
+          const names = !r.repo.private && namesPrivateRepo(JSON.stringify(read), repos)
+          if (names) log.warn(`agent-desk: story ${key} names a private repo; taking the next one`)
+          threadCache.set(key, { thread: read, names })
         } catch (e) {
+          // Keep the story we had rather than skip to an older one.
           log.warn(`agent-desk: thread: ${e.message}`)
+          thread = state.snapshot?.thread ?? null
+          break
         }
       }
-      thread = threadCache.get(key) ?? thread
+      const { thread: read, names } = threadCache.get(key)
+      if (names) continue
+      thread = read
+      break
     }
     return { repos, thread }
   }
@@ -86,12 +102,18 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
       state.feeds = { owner, public: pub }
       state.lastError = null
     } catch (e) {
-      // Keep serving the last safe feeds; say why in the log.
+      // Keep serving the last safe public feed, or the starting feed when
+      // there is none yet; the owner always gets the new one. Say why in the log.
       state.lastError = e.message
-      log.error(`agent-desk: ${e.message}; keeping the previous feed`)
-      if (state.feeds) state.feeds.owner = owner
+      if (state.feeds) {
+        log.error(`agent-desk: ${e.message}; keeping the previous feed`)
+        state.feeds.owner = owner
+      } else {
+        log.error(`agent-desk: ${e.message}; serving the starting public feed`)
+        state.feeds = { owner, public: startingFeed(now) }
+      }
     }
-    if (state.feeds) onFeeds(state.feeds)
+    onFeeds(state.feeds)
   }
 
   return { state, run, rebuild, refreshRepo }

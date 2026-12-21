@@ -31,9 +31,12 @@ test('events become lines, hidden for private repos', () => {
   const paPush = describeEvent(ev('PushEvent', { size: 1, ref: 'refs/heads/x', head: 'pa1' }, 'SebastiaanvanOorschot'), pub, cfg, new Set(['pa1']))
   assert.equal(paPush.role, 'pa')
   assert.equal(paPush.publicText, 'pushed 1 commit to HobbyHub/x')
+  assert.equal(paPush.publicPlain, 'pushed 1 commit to HobbyHub')
+  assert.equal(push.publicPlain, 'pushed 3 commits · private repo')
 
   const opened = describeEvent(ev('PullRequestEvent', { action: 'opened', pull_request: { number: 2, title: 'Agent desk', head: { sha: 'z' } } }, 'SebastiaanvanOorschot'), pub, cfg, new Set())
   assert.equal(opened.text, 'opened HobbyHub#2 — Agent desk')
+  assert.equal(opened.publicPlain, 'opened HobbyHub#2')
   assert.equal(opened.role, 'me')
 
   const merged = describeEvent(ev('PullRequestEvent', { action: 'closed', pull_request: { number: 7, merged: true, title: 'T' } }, 'SebastiaanvanOorschot'), priv, cfg, new Set())
@@ -63,14 +66,15 @@ test('events become lines, hidden for private repos', () => {
   assert.equal(describeEvent(ev('IssueCommentEvent', { issue: { number: 3 } }, 'stranger'), pub, cfg, new Set()), null)
 })
 
-test('a pull request line shows the current title, the payload title only when the list lacks the PR', () => {
+test('a pull request line shows the current title; the payload title only to the owner', () => {
   const ev = (payload) => ({ type: 'PullRequestEvent', payload, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(5) })
   const prs = new Map([[4, { title: 'Desk: plain words' }]])
   const renamed = describeEvent(ev({ action: 'opened', pull_request: { number: 4, title: 'Desk: plain words (assistant#51)' } }), pub, cfg, new Set(), prs)
   assert.equal(renamed.publicText, 'opened HobbyHub#4 — Desk: plain words')
   assert.equal(renamed.text, 'opened HobbyHub#4 — Desk: plain words')
   const unknown = describeEvent(ev({ action: 'opened', pull_request: { number: 5, title: 'Only in the payload' } }), pub, cfg, new Set(), prs)
-  assert.equal(unknown.publicText, 'opened HobbyHub#5 — Only in the payload')
+  assert.equal(unknown.text, 'opened HobbyHub#5 — Only in the payload')
+  assert.equal(unknown.publicText, 'opened HobbyHub#5')
 })
 
 test('an opened issue shows the current title; the payload title only to the owner', () => {
@@ -103,6 +107,21 @@ test('a renamed pull request or issue no longer stops the public feed', async ()
   const feed = buildFeed('public', { snapshot, usage: null, health: null, now: NOW })
   assert.doesNotThrow(() => assertNoPrivateNames(feed, snapshot))
   assert.deepEqual(feed.activity.map((a) => a.text), ['opened HobbyHub#4 — Desk: plain words', 'created HobbyHub#8 — Follow-up', 'created HobbyHub#6'])
+})
+
+test('a pull request missing from the list: its old payload title only in the owner feed', async () => {
+  const base = '/repos/SebastiaanvanOorschot/HobbyHub'
+  const gh = fakeGh([
+    [`${base}/events`, [{ type: 'PullRequestEvent', payload: { action: 'opened', pull_request: { number: 14, title: 'Old title (assistant#51)' } }, actor: { login: 'vanoorschot-assistant' }, created_at: ago(5) }]],
+    [`${base}/`, []],
+    [base, { private: false }]
+  ])
+  const pubResult = await readRepo(gh, 'SebastiaanvanOorschot/HobbyHub', cfg, NOW)
+  const snapshot = { repos: [pubResult, repoResult({ fullName: 'vanoorschot-dev/assistant', private: true })] }
+  const pubFeed = buildFeed('public', { snapshot, usage: null, health: null, now: NOW })
+  assert.doesNotThrow(() => assertNoPrivateNames(pubFeed, snapshot))
+  assert.equal(pubFeed.activity[0].text, 'opened HobbyHub#14')
+  assert.equal(buildFeed('owner', { snapshot, usage: null, health: null, now: NOW }).activity[0].text, 'opened HobbyHub#14 — Old title (assistant#51)')
 })
 
 test('the client sends the owner token and reuses answers on 304', async () => {
@@ -205,7 +224,7 @@ test('reads a private repo: tasks, merged work, PA commits, the runner', async (
   assert.equal(r.prs.get(6).byPa, false)
   assert.equal(r.mergedPrs7d, 1)
   assert.equal(r.closedIssues7d, 1)
-  assert.equal(r.latestMerged.number, 8)
+  assert.deepEqual(r.recentMerged.map((pr) => pr.number), [8])
   assert.equal(r.paLastAt, ago(3))
   assert.deepEqual(r.builder, { running: true, lastRunAt: ago(1) })
 })
@@ -361,7 +380,7 @@ test('a public repo has no builder', async () => {
   const gh = fakeGh([[`${base}/`, []], [base, { private: false }]])
   const r = await readRepo(gh, 'SebastiaanvanOorschot/HobbyHub', cfg, NOW)
   assert.equal(r.builder, null)
-  assert.equal(r.latestMerged, null)
+  assert.deepEqual(r.recentMerged, [])
 })
 
 test('a merged pull request becomes a short conversation', async () => {

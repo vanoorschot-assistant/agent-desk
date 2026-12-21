@@ -51,7 +51,7 @@ export function repoResult({ fullName, private: isPrivate, ...over }) {
     conversations: [],
     mergedPrs7d: 0,
     closedIssues7d: 0,
-    latestMerged: null,
+    recentMerged: [],
     paLastAt: null,
     paShas: new Set(),
     builder: isPrivate ? { running: false, lastRunAt: ago(120) } : null,

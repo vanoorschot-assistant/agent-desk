@@ -1,7 +1,8 @@
 // Builds the two feeds the page reads (format: HobbyHub docs/agent-desk-feed.md).
 // Everything private goes through `priv()`, and the public feed is checked at
-// the end for any private repo name. If one slipped through, nothing is
-// served rather than a leak.
+// the end for any private repo name. If one slipped through, the previous
+// safe feed (or, right after a start, the starting feed) is served rather
+// than a leak.
 
 import { isOk } from './healthchecks.js'
 import { AGENT_ROLE_COUNT, FLOW, SUBAGENT_ROLES } from './roles.js'
@@ -24,6 +25,7 @@ export function clock(iso, timeZone) {
 }
 
 const NO_NEWS = 'No news since the desk restarted'
+const STARTING = 'the desk is starting'
 const WAITING_SHOWN = 5
 
 // The status line of a role from the agent events.
@@ -112,6 +114,9 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   // A repo we don't know as public counts as private: the safe side.
   const knownPublic = new Set(repos.filter((r) => !r.repo.private).flatMap((r) => [r.repo.name, r.repo.fullName]))
   const repoLabel = (name) => (owner || knownPublic.has(name) ? name.split('/').pop() : null)
+  // A public repo's own text (a title, a branch) may name a private repo:
+  // then it is private too.
+  const namesPrivate = (text) => namesPrivateRepo(text, repos)
 
   // --- what waits on Sebastiaan ---------------------------------------------
   const { lines: waitingLines, queued } = whatWaits(repos)
@@ -159,7 +164,7 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     .flatMap((r) => r.activity)
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
     .slice(0, 10)
-    .map((e) => ({ at: e.at, role: e.role, who: e.who, text: owner ? e.text : e.publicText }))
+    .map((e) => ({ at: e.at, role: e.role, who: e.who, text: priv(e.text, namesPrivate(e.publicText) ? e.publicPlain : e.publicText) }))
 
   // --- the map -------------------------------------------------------------
   const agentFor = (r) => {
@@ -172,7 +177,7 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     name: priv(r.repo.name, 'private repo', r.repo.private),
     agent: agentFor(r),
     tasks: r.openTasks.slice(0, 2).map((t) => ({
-      text: priv(cut(t.title ?? '', 24), 'private task', r.repo.private),
+      text: priv(cut(t.title ?? '', 24), 'private task', r.repo.private || namesPrivate(t.title)),
       status: t.draft ? 'draft' : t.kind === 'pr' ? 'in review' : 'open',
       state: t.by?.toLowerCase() === 'vanoorschot-assistant' && assistantActive ? 'working' : 'idle'
     }))
@@ -275,16 +280,30 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   }
 }
 
-// Last line of defence: the public feed may not mention a private repo.
-export function assertNoPrivateNames(feed, snapshot) {
-  const text = JSON.stringify(feed).toLowerCase()
-  for (const r of snapshot?.repos ?? []) {
+// Does this text name one of the private repos among `repos` (readRepo results)?
+export function namesPrivateRepo(text, repos) {
+  const lower = String(text ?? '').toLowerCase()
+  for (const r of repos) {
     if (!r.repo.private) continue
     // Match the name as a whole word-ish token, e.g. "link-pilot" or "assistant#12".
     const names = [r.repo.fullName.toLowerCase(), `${r.repo.name.toLowerCase()}#`, `${r.repo.name.toLowerCase()}/`]
     if (r.repo.name.length > 3 && !['assistant'].includes(r.repo.name.toLowerCase())) names.push(r.repo.name.toLowerCase())
-    for (const n of names) {
-      if (text.includes(n)) throw new Error('public feed would show a private repo')
-    }
+    if (names.some((n) => lower.includes(n))) return true
   }
+  return false
+}
+
+// Last line of defence: the public feed may not mention a private repo.
+export function assertNoPrivateNames(feed, snapshot) {
+  if (namesPrivateRepo(JSON.stringify(feed), snapshot?.repos ?? [])) throw new Error('public feed would show a private repo')
+}
+
+// The public feed while there is no safe one yet: no repo data at all, only
+// that the desk is starting. The collector serves it when the first public
+// feed after a start fails the leak check, so the page (and the owner view
+// next to it) stays up.
+export function startingFeed(now = Date.now()) {
+  const feed = buildFeed('public', { snapshot: null, usage: null, health: null, now })
+  const at = new Date(now).toISOString()
+  return { ...feed, status: { state: 'idle', text: STARTING }, latest: { text: STARTING, at } }
 }

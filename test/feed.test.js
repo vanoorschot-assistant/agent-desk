@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { assertNoPrivateNames, buildFeed, since } from '../src/feed.js'
+import { assertNoPrivateNames, buildFeed, since, startingFeed } from '../src/feed.js'
 import { createEventStore } from '../src/events.js'
 import { NOW, agentEvent, ago, conversation, rang, repoResult, usageReport } from './helpers.js'
 
@@ -99,6 +99,40 @@ test('public feed hides private names, task text and server details', () => {
   assert.equal(f.health[1].text, 'needs attention')
   assert.doesNotThrow(() => assertNoPrivateNames(f, inp.snapshot))
   assert.doesNotMatch(JSON.stringify(f), /secret title|Firewall|link-pilot/i)
+})
+
+test('a public repo text that names a private repo is shown without it', () => {
+  const pubRepo = repoResult({
+    fullName: 'SebastiaanvanOorschot/HobbyHub',
+    private: false,
+    activity: [
+      { at: ago(2), role: 'assistant', who: 'assistant', text: 'merged HobbyHub#4 — Link the link-pilot page', publicText: 'merged HobbyHub#4 — Link the link-pilot page', publicPlain: 'merged HobbyHub#4', private: false },
+      { at: ago(3), role: 'assistant', who: 'assistant', text: 'pushed 1 commit to HobbyHub/link-pilot-page', publicText: 'pushed 1 commit to HobbyHub/link-pilot-page', publicPlain: 'pushed 1 commit to HobbyHub', private: false },
+      { at: ago(4), role: 'pa', who: 'PA', text: 'opened HobbyHub#2 — Agent desk', publicText: 'opened HobbyHub#2 — Agent desk', publicPlain: 'opened HobbyHub#2', private: false }
+    ],
+    openTasks: [
+      { kind: 'pr', number: 4, title: 'Fix link-pilot', url: 'u4', by: 'vanoorschot-assistant', updatedAt: ago(2), draft: false },
+      { kind: 'issue', number: 6, title: 'Dark mode', url: 'u6', by: 'SebastiaanvanOorschot', updatedAt: ago(5), draft: false }
+    ]
+  })
+  const snapshot = { repos: [pubRepo, repoResult({ fullName: 'vanoorschot-dev/link-pilot', private: true })], thread: null }
+  const pub = buildFeed('public', { snapshot, usage: null, health: null, now: NOW })
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, snapshot))
+  assert.deepEqual(pub.activity.map((a) => a.text), ['merged HobbyHub#4', 'pushed 1 commit to HobbyHub', 'opened HobbyHub#2 — Agent desk'])
+  assert.deepEqual(pub.map.groups[0].repos[0].tasks.map((t) => t.text), ['private task', 'Dark mode'])
+  const owner = buildFeed('owner', { snapshot, usage: null, health: null, now: NOW })
+  assert.equal(owner.activity[0].text, 'merged HobbyHub#4 — Link the link-pilot page')
+  assert.equal(owner.map.groups[0].repos[0].tasks[0].text, 'Fix link-pilot')
+})
+
+test('the starting feed has no repo data and passes the leak check', () => {
+  const f = startingFeed(NOW)
+  assert.equal(f.viewer, 'public')
+  assert.equal(f.status.text, 'the desk is starting')
+  assert.deepEqual(f.activity, [])
+  assert.deepEqual(f.waiting, [])
+  assert.equal(f.thread.messages.length, 0)
+  assert.doesNotThrow(() => assertNoPrivateNames(f, input().snapshot))
 })
 
 test('public check names are unique', () => {
