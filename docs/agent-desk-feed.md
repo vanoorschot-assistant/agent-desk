@@ -108,7 +108,7 @@ order):
 
 | `kind` | When | `title` starts with | `action` | `url` |
 |---|---|---|---|---|
-| `merge` | An open pull request by the bot or Sebastiaan whose commit status `review-gate` on its head commit is `success`. A draft too: `meta` then says to click Ready for review first. | `Merge PR` | `Merge` | the pull request |
+| `merge` | An open pull request by the bot or Sebastiaan, in a repo where the review gate runs, whose commit status `review-gate` on its head commit, set by `github-actions[bot]`, is `success`. `meta` says `review-gate green · check the verdicts on <repo>#<n> first`, with the issue of its first closing reference (the one the gate reads), or `the pull request` when it has none. A draft too: `meta` then also says to click Ready for review first. | `Merge PR` | `Merge` | the pull request |
 | `open` | An issue with the label whose newest bot comment is the hand-off (its first line starts with `READY TO MERGE:`), that hand-off has a compare link, and no pull request is open for it yet | `Open the pull request for` | `Open PR` | the link from the hand-off, exactly as written (see below) |
 | `answer` | Anything with the label whose newest bot comment is not the hand-off | `Answer <repo>#<n> — <first line of that comment>` (the item's title when the bot has no comment); `meta` is the item's title | `Answer` | the bot's newest comment (the item if there is none) |
 | `install` | An issue with the label `needs-install` that is closed (the merge closed it), or a pull request with that label that is merged. An open one gives no row yet: the install comes after the merge. | `Desktop session: install` | `Runbook` | the runbook step from the bot (see below) |
@@ -117,12 +117,19 @@ order):
 A row without a link has `url` and `action` `null`: no button rather than a
 link the desk made up.
 
-- **The gate decides merge.** A pull request whose `review-gate` is red
-  (`failure`, `error`), `pending` or missing is never his. When it is the
-  Secretary's (opened by the bot or Sebastiaan from a branch of the bot's
-  fork), it goes on her list, `fixing`, as `fixing PR <repo>#<n>: <reason>`,
-  where the reason is the status's description, `no review-gate status
-  yet`, or `review-gate could not be read (…)` when GitHub doesn't show it.
+- **The gate decides which pull requests are shown**, not whether to merge:
+  green only says the Secretary handed off this commit, so `meta` sends
+  Sebastiaan to the verdicts first. The gate counts only in the repos where
+  it runs (setting `GATE_REPOS`, default `vanoorschot-dev/assistant`), and
+  only a status set by `github-actions[bot]`; anyone with write access can
+  set a status of that name, and such a status is treated as missing. In
+  other repos no pull request gets a `merge` row. A pull request whose
+  `review-gate` is red (`failure`, `error`), `pending` or missing is never
+  his. When it is the Secretary's (opened by the bot or Sebastiaan from a
+  branch of the bot's fork), it goes on her list, `fixing`, as
+  `fixing PR <repo>#<n>: <reason>`, where the reason is the status's
+  description, `no review-gate status yet` (also in a repo without the
+  gate), or `review-gate could not be read (…)` when GitHub doesn't show it.
   A hand-off whose pull request is open but not green gives him no row.
 - **The link to open a pull request** is the first non-empty line below the
   last line that says "Open the pull request here" in the hand-off (the
@@ -131,14 +138,24 @@ link the desk made up.
   the bot, only if the part before `?` starts with
   `https://github.com/vanoorschot-dev/`, points to the same repo, compares a
   branch of the bot (`...vanoorschot-assistant:…`) and has no `.` or `..`
-  path segments (a browser would rewrite those to another address), and
-  only if the query has nothing but letters, digits and `_.~%+=&-`.
-  Otherwise the `open` row has no button. A hand-off without any compare
-  link (the pull request already exists) gives no `open` row.
+  path segments (a browser would rewrite those to another address), only
+  if the query has nothing but letters, digits and `_.~%+=&-`, only the
+  keys `quick_pull`, `title` and `body`, each at most once (another key,
+  such as `labels`, would set more than the title and description), and
+  only if the first closing reference (`Closes`, `Fixes`, `Resolves` and
+  their other forms, as GitHub reads them) in the decoded `body` is this
+  issue. Otherwise the `open` row has no button. A hand-off without any
+  compare link (the pull request already exists) gives no `open` row.
 - **The runbook step** is a line `Install: <link>` in the bot's newest
   comment that has one, read from the last 30 days of comments. The link
-  must start with `https://github.com/vanoorschot-dev/` and be written as a
-  browser would keep it.
+  must be a file on the default branch of a watched repo of the org,
+  `https://github.com/vanoorschot-dev/<repo>/blob/<default branch>/<path>`,
+  optionally with an `#anchor`, written as a browser would keep it and
+  without a query. The default branch is `master`, or what the setting
+  `DEFAULT_BRANCHES` says (default: `main` for `webserver`). A commit, another
+  branch, a compare page or an issue doesn't count: GitHub shows a fork's
+  commits and every branch under the org's address too, and that text may
+  not be reviewed.
 - **The board** is read once per poll (the webhook doesn't bring board
   changes). "Blocked by" comes from GitHub's issue dependencies. Draft cards
   and pull requests on the board are never suggested. When the board can't
