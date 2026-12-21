@@ -55,8 +55,8 @@ why. The owner feed is always the new one.
 
 ## Shape
 
-All times are ISO 8601 strings in UTC. Fields marked *owner* are empty or
-redacted in the public feed.
+All times are ISO 8601 strings in UTC. Fields marked *owner* are empty,
+redacted or absent in the public feed.
 
 | Field | Type | Notes |
 |---|---|---|
