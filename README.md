@@ -34,7 +34,7 @@ All under `/api/agent-desk/`:
 
 | Source | How | Needs |
 |---|---|---|
-| GitHub | a webhook the moment something happens (only that repo is read again), plus the REST API every 10 minutes per watched repo as a safety net, with ETags (unchanged answers don't count against the limit) | a read-only fine-grained token per owner, and the webhook secret |
+| GitHub | a webhook the moment something happens (only that repo is read again), plus the REST API every 10 minutes (each watched repo, and the project board) as a safety net, with ETags (unchanged answers don't count against the limit) | a read-only fine-grained token per owner with the repository permissions Metadata, Contents, Issues, Pull requests, Actions and Commit statuses (for the `review-gate` status), and on the org's token the organization permission Projects (for the board, setting `BOARD`, default `vanoorschot-dev/1`); and the webhook secret |
 | Healthchecks.io | status and 30-day flips of each check | a read-only API key |
 | Agent VM | the exporter posts totals from Claude Code's logs; hooks, the status line and the doorbell post agent events | an Access service token |
 
