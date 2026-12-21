@@ -48,9 +48,10 @@ export function repoResult({ fullName, private: isPrivate, ...over }) {
     repo: { fullName, owner, name, private: isPrivate },
     activity: [],
     openTasks: [],
+    conversations: [],
     mergedPrs7d: 0,
     closedIssues7d: 0,
-    latestMerged: null,
+    recentMerged: [],
     paLastAt: null,
     paShas: new Set(),
     builder: isPrivate ? { running: false, lastRunAt: ago(120) } : null,
@@ -77,6 +78,31 @@ export function usageReport(over = {}) {
     ...over
   }
 }
+
+// One open issue or pull request as readRepo's `conversations` has it.
+export function conversation(over = {}) {
+  return {
+    kind: 'issue',
+    number: 1,
+    title: 'Task',
+    url: `u${over.number ?? 1}`,
+    createdAt: ago(120),
+    draft: false,
+    labelled: false,
+    head: null,
+    closes: [],
+    labelAt: null,
+    botCommentUrl: null,
+    compare: null,
+    ownerAnsweredAt: null,
+    // a pull request by the bot or Sebastiaan, unless a test says otherwise
+    fromTeam: over.kind === 'pr',
+    ...over
+  }
+}
+
+// The doorbell starting the Secretary, as an agent event.
+export const rang = (at) => ({ kind: 'doorbell_rang', session: null, at })
 
 // An agent event as parseAgentEvent returns it.
 export function agentEvent(over = {}) {
