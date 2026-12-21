@@ -7,9 +7,10 @@ const API = 'https://api.github.com'
 const DAY = 24 * 60 * 60 * 1000
 
 export function createGitHub(config, { fetchImpl = globalThis.fetch } = {}) {
-  const cache = new Map() // url -> { etag, data }
+  const cache = new Map() // url -> { etag, data, link }
 
-  async function get(path, owner) {
+  // The answer with its Link header (pagination).
+  async function request(path, owner) {
     const url = `${API}${path}`
     const headers = {
       Accept: 'application/vnd.github+json',
@@ -22,15 +23,24 @@ export function createGitHub(config, { fetchImpl = globalThis.fetch } = {}) {
     if (hit?.etag) headers['If-None-Match'] = hit.etag
 
     const res = await fetchImpl(url, { headers })
-    if (res.status === 304 && hit) return hit.data
+    if (res.status === 304 && hit) return hit
     if (!res.ok) throw new Error(`GitHub ${path} answered ${res.status}`)
-    const data = await res.json()
-    const etag = res.headers?.get?.('etag')
-    cache.set(url, { etag, data })
-    return data
+    const answer = { etag: res.headers?.get?.('etag'), data: await res.json(), link: res.headers?.get?.('link') ?? null }
+    cache.set(url, answer)
+    return answer
   }
 
-  return { get }
+  const get = async (path, owner) => (await request(path, owner)).data
+
+  // The newest items of a list GitHub gives oldest first: its last page,
+  // found through the Link header.
+  async function getNewest(path, owner) {
+    const first = await request(path, owner)
+    const last = first.link?.match(/<([^>]+)>;\s*rel="last"/)?.[1]
+    return last?.startsWith(`${API}/`) ? get(last.slice(API.length), owner) : first.data
+  }
+
+  return { get, getNewest }
 }
 
 // Who did something, as one of the feed's roles.
@@ -133,6 +143,142 @@ export function describeEvent(ev, repo, config, paShas, prs = new Map(), issueTi
   return { at: ev.created_at, role, who: WHO[role], repo: repo.fullName, private: repo.private, ...line }
 }
 
+// Comments are read this far back: far enough for a hand-off, and the day
+// boundary keeps the URL (and so its ETag) the same all day.
+const COMMENT_DAYS = 30
+// Compare links are only believed for the org's own repos: anyone can
+// comment on a public repo, and the bot may quote what others wrote.
+const COMPARE_OWNER = 'vanoorschot-dev'
+const ANY_COMPARE_LINK = /https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/compare\//
+// https://github.com/<owner>/<repo>/compare/<base>...<head owner>:[<repo>:]<branch>
+// The base has no ".." (git refuses it in a branch name), so "..." can only
+// match one way: a long run of dots can't make the match slow.
+const COMPARE_LINK = /https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/compare\/[A-Za-z0-9_/-]+(?:\.[A-Za-z0-9_/-]+)*\.\.\.([A-Za-z0-9_.-]+):(?:[A-Za-z0-9_.-]+:)?([A-Za-z0-9_./-]+)/
+// Comment bodies are only searched this far; a hand-off comment is far shorter.
+const BODY_SEARCHED = 10000
+const searchable = (body) => String(body ?? '').slice(0, BODY_SEARCHED)
+// GitHub's closing keywords, with "#12", "owner/name#12" or an issue URL.
+const CLOSES = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/issues\/|(?:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+))?#)(\d+)/gi
+
+// "owner/name#12", lower case: how issues and pull requests are matched
+// across repos.
+export const itemKey = (fullName, number) => `${fullName.toLowerCase()}#${number}`
+
+// The compare link in a bot comment, if it starts with the org's address,
+// points to this repo and compares a branch of the bot (`botLogin`). A branch
+// name can't end in a dot, so a full stop after the link is not part of it.
+// A link the browser would rewrite (a "." or ".." segment, as in
+// ".../compare/master...bot:b1/../../../stranger/evil") could lead anywhere,
+// so it doesn't count: the link must be exactly what `new URL()` makes of it.
+// The pattern allows no "%", so no encoded dots.
+export function compareLinkIn(body, repo, botLogin) {
+  const m = searchable(body).match(COMPARE_LINK)
+  if (!m) return null
+  const link = m[0].replace(/\.+$/, '')
+  if (new URL(link).href !== link) return null
+  const [, owner, name, headOwner, rawBranch] = m
+  const sameRepo = owner.toLowerCase() === repo.owner.toLowerCase() && name.toLowerCase() === repo.name.toLowerCase()
+  if (owner.toLowerCase() !== COMPARE_OWNER || !sameRepo || !sameLogin(headOwner, botLogin)) return null
+  return { url: link, head: `${headOwner.toLowerCase()}:${rawBranch.replace(/\.+$/, '')}` }
+}
+
+// "owner:branch" of a pull request's head, the owner in lower case, as
+// compareLinkIn gives it.
+function headOf(pr) {
+  const [headOwner, ...branch] = String(pr?.head?.label ?? '').split(':')
+  return branch.length ? `${headOwner.toLowerCase()}:${branch.join(':')}` : null
+}
+
+// The issues a pull request body says it closes, as item keys.
+export function closedBy(body, repo) {
+  return [...String(body ?? '').matchAll(CLOSES)].map(([, urlOwner, urlName, refOwner, refName, number]) => {
+    const owner = urlOwner ?? refOwner
+    return itemKey(owner ? `${owner}/${urlName ?? refName}` : repo.fullName, number)
+  })
+}
+
+const sameLogin = (login, who) => String(login ?? '').toLowerCase() === who.toLowerCase()
+// The newest of some ISO times, or null.
+export const newest = (times) => times.filter(Boolean).sort().at(-1) ?? null
+
+// What one open issue or pull request's conversation says: when the label
+// was last set, the bot's newest comment and its compare link, and when
+// Sebastiaan last answered (a comment, or a review on a pull request).
+//
+// Events, comments and reviews come oldest first, so only their last page is
+// read: it holds the newest ones. What isn't on it is unknown (null), not
+// guessed from older pages: without a label time an item keeps waiting
+// (since it was opened) and is never queued; without the bot's comment,
+// Answer links to the item and there is no compare link.
+async function readConversation(gh, base, owner, item, repo, config, now) {
+  const since = `${new Date(now - COMMENT_DAYS * DAY).toISOString().slice(0, 10)}T00:00:00Z`
+  const [events, comments, reviews] = await Promise.all([
+    item.labelled ? gh.getNewest(`${base}/issues/${item.number}/events?per_page=100`, owner) : [],
+    gh.getNewest(`${base}/issues/${item.number}/comments?since=${encodeURIComponent(since)}&per_page=100`, owner),
+    item.kind === 'pr' ? gh.getNewest(`${base}/pulls/${item.number}/reviews?per_page=100`, owner) : []
+  ])
+  const byBot = comments.filter((c) => sameLogin(c.user?.login, config.assistantLogin))
+  // Only the newest bot comment that has a compare link counts, also when
+  // its link is no good: an older good link is not used then.
+  const withCompare = byBot.filter((c) => ANY_COMPARE_LINK.test(searchable(c.body))).at(-1)
+  return {
+    ...item,
+    labelAt: newest(events.filter((e) => e.event === 'labeled' && e.label?.name === config.waitingLabel).map((e) => e.created_at)),
+    botCommentUrl: byBot.at(-1)?.html_url ?? null,
+    compare: withCompare ? compareLinkIn(withCompare.body, repo, config.assistantLogin) : null,
+    ownerAnsweredAt: newest([
+      ...comments.filter((c) => sameLogin(c.user?.login, config.ownerLogin)).map((c) => c.created_at),
+      ...reviews.filter((r) => sameLogin(r.user?.login, config.ownerLogin)).map((r) => r.submitted_at)
+    ])
+  }
+}
+
+// A pull request as a conversation item. `pr` is from the pull-request list
+// (head and description); a labelled pull request older than that list only
+// has its entry in the issues list, `issue`.
+function pullItem(pr, issue, repo, config) {
+  const from = pr ?? issue
+  const head = headOf(pr)
+  const author = from.user?.login
+  return {
+    kind: 'pr',
+    number: from.number,
+    title: from.title,
+    url: from.html_url,
+    createdAt: from.created_at,
+    labelled: Boolean(issue),
+    draft: Boolean(from.draft),
+    head,
+    closes: closedBy(pr?.body, repo),
+    // Only the bot's and Sebastiaan's pull requests are joined to an issue:
+    // anyone can open one on a public repo that says "Closes #12", also from
+    // a branch of the bot's public fork, so the author decides, not the head.
+    fromTeam: sameLogin(author, config.assistantLogin) || sameLogin(author, config.ownerLogin)
+  }
+}
+
+// The open items that may wait on Sebastiaan: every open issue or pull
+// request with the label, and every open pull request of the bot or
+// Sebastiaan (it may close a labelled issue, here or in another repo).
+// Someone else's pull request without the label is never shown, so its
+// conversation is not read.
+async function readConversations(gh, base, owner, repo, openPulls, config, now) {
+  const labelled = await gh.get(`${base}/issues?state=open&labels=${encodeURIComponent(config.waitingLabel)}&per_page=100`, owner)
+  const pullByNumber = new Map(openPulls.map((pr) => [pr.number, pr]))
+  const labelledItem = (i) =>
+    i.pull_request
+      ? pullItem(pullByNumber.get(i.number), i, repo, config)
+      : { kind: 'issue', number: i.number, title: i.title, url: i.html_url, createdAt: i.created_at, labelled: true, draft: false, head: null, closes: [], fromTeam: false }
+  const items = [
+    ...labelled.map(labelledItem),
+    ...openPulls
+      .filter((pr) => !labelled.some((i) => i.number === pr.number))
+      .map((pr) => pullItem(pr, null, repo, config))
+      .filter((pr) => pr.fromTeam)
+  ]
+  return Promise.all(items.map((item) => readConversation(gh, base, owner, item, repo, config, now)))
+}
+
 // Everything about one repo the feed needs.
 export async function readRepo(gh, fullName, config, now = Date.now()) {
   const [owner, name] = fullName.split('/')
@@ -177,16 +323,15 @@ export async function readRepo(gh, fullName, config, now = Date.now()) {
   const issueTitles = new Map(realIssues.map((i) => [i.number, i.title]))
   const activity = events.map((ev) => describeEvent(ev, repo, config, paShas, prs, issueTitles)).filter(Boolean)
 
-  const hasLabel = (item) => (item.labels ?? []).some((l) => (l.name ?? l) === config.waitingLabel)
+  const openPulls = pulls.filter((pr) => pr.state === 'open')
 
   const openTasks = [
-    ...pulls
-      .filter((pr) => pr.state === 'open')
-      .map((pr) => ({ kind: 'pr', number: pr.number, title: pr.title, url: pr.html_url, by: authorRole(prs.get(pr.number), pr.user?.login, config, paShas) === 'assistant' ? config.assistantLogin : pr.user?.login, updatedAt: pr.updated_at, waiting: hasLabel(pr) || !pr.draft, draft: Boolean(pr.draft) })),
+    ...openPulls.map((pr) => ({ kind: 'pr', number: pr.number, title: pr.title, url: pr.html_url, by: authorRole(prs.get(pr.number), pr.user?.login, config, paShas) === 'assistant' ? config.assistantLogin : pr.user?.login, updatedAt: pr.updated_at, draft: Boolean(pr.draft) })),
     ...realIssues
       .filter((i) => i.state === 'open')
-      .map((i) => ({ kind: 'issue', number: i.number, title: i.title, url: i.html_url, by: i.user?.login, updatedAt: i.updated_at, waiting: hasLabel(i), draft: false }))
+      .map((i) => ({ kind: 'issue', number: i.number, title: i.title, url: i.html_url, by: i.user?.login, updatedAt: i.updated_at, draft: false }))
   ].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+  const conversations = await readConversations(gh, base, owner, repo, openPulls, config, now)
 
   const mergedPrs = pulls.filter((pr) => pr.merged_at && Date.parse(pr.merged_at) >= now - 7 * DAY)
   const closedIssues = realIssues.filter((i) => i.state === 'closed' && Date.parse(i.closed_at) >= now - 7 * DAY)
@@ -196,6 +341,7 @@ export async function readRepo(gh, fullName, config, now = Date.now()) {
     repo,
     activity,
     openTasks,
+    conversations,
     mergedPrs7d: mergedPrs.length,
     closedIssues7d: closedIssues.length,
     latestMerged: mergedPrs.sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at))[0] ?? null,

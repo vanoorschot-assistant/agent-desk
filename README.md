@@ -56,6 +56,7 @@ See `src/config.js` for every setting and its default.
 |---|---|
 | `GITHUB_WEBHOOK_SECRET` | The shared secret of the GitHub webhook. Without it the service refuses every delivery (503). |
 | `POLL_SECONDS` | How often GitHub and Healthchecks are read anyway; default `600` (10 minutes). |
+| `TIME_ZONE` | The time zone of clock times in the feed's texts, such as "your comment on HobbyHub#5 (01:07)"; default `Europe/Amsterdam`. An unknown zone stops the service at start with a clear message. |
 
 ### Setting up the GitHub webhook (Sebastiaan, once)
 

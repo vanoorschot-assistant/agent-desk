@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { assertNoPrivateNames, buildFeed, since } from '../src/feed.js'
 import { createEventStore } from '../src/events.js'
-import { NOW, agentEvent, ago, repoResult, usageReport } from './helpers.js'
+import { NOW, agentEvent, ago, conversation, rang, repoResult, usageReport } from './helpers.js'
 
 // The event state after these events, as the collector hands it to the feed.
 function agentsAfter(list, now = NOW) {
@@ -19,8 +19,12 @@ function input(over = {}) {
     closedIssues7d: 1,
     activity: [{ at: ago(5), role: 'assistant', who: 'assistant', text: 'pushed 2 commits to link-pilot/fix', publicText: 'pushed 2 commits · private repo', private: true }],
     openTasks: [
-      { kind: 'pr', number: 9, title: 'A rather long secret title for the task', url: 'u9', by: 'vanoorschot-assistant', updatedAt: ago(4), waiting: true, draft: false },
-      { kind: 'issue', number: 5, title: 'Question', url: 'u5', by: 'vanoorschot-assistant', updatedAt: ago(9), waiting: true, draft: false }
+      { kind: 'pr', number: 9, title: 'A rather long secret title for the task', url: 'u9', by: 'vanoorschot-assistant', updatedAt: ago(4), draft: false },
+      { kind: 'issue', number: 5, title: 'Question', url: 'u5', by: 'vanoorschot-assistant', updatedAt: ago(9), draft: false }
+    ],
+    conversations: [
+      conversation({ kind: 'pr', number: 9, title: 'A rather long secret title for the task', url: 'u9', createdAt: ago(10), labelled: true, labelAt: ago(4) }),
+      conversation({ number: 5, title: 'Question', url: 'u5', labelled: true, labelAt: ago(9), botCommentUrl: 'u5#c1' })
     ],
     builder: { running: false, lastRunAt: ago(90) }
   })
@@ -30,7 +34,7 @@ function input(over = {}) {
     mergedPrs7d: 1,
     paLastAt: ago(20),
     activity: [{ at: ago(20), role: 'pa', who: 'PA', text: 'opened HobbyHub#2 — Agent desk', publicText: 'opened HobbyHub#2 — Agent desk', private: false }],
-    openTasks: [{ kind: 'pr', number: 3, title: 'Draft', url: 'u3', by: 'SebastiaanvanOorschot', updatedAt: ago(30), waiting: false, draft: true }]
+    openTasks: [{ kind: 'pr', number: 3, title: 'Draft', url: 'u3', by: 'SebastiaanvanOorschot', updatedAt: ago(30), draft: true }]
   })
   return {
     snapshot: {
@@ -44,7 +48,7 @@ function input(over = {}) {
       }
     },
     usage: usageReport(),
-    agents: agentsAfter([{ at: ago(3), repo: 'vanoorschot-dev/link-pilot' }]),
+    agents: agentsAfter([{ kind: 'doorbell_rang', session: null, at: ago(3) }]),
     health: [
       { name: 'web vm', status: 'up', lastPing: ago(3), uptime: 99.5 },
       { name: 'pve heartbeat', status: 'down', lastPing: ago(90), uptime: 97 }
@@ -63,15 +67,16 @@ test('owner feed has the details', () => {
   assert.equal(f.stats.prsMerged7d, 3)
   assert.equal(f.stats.waiting, 2)
   assert.equal(f.stats.uptime30d, 97)
-  assert.equal(f.waiting.length, 2)
-  assert.equal(f.waiting[0].action, 'Review PR')
-  assert.equal(f.waiting[1].action, 'Answer')
+  assert.deepEqual(f.waiting, [
+    { title: 'Answer link-pilot#5 — Question', meta: 'the agents need your answer', at: ago(9), url: 'u5#c1', action: 'Answer' },
+    { title: 'Review and merge link-pilot#9 — A rather long secret title for the task', meta: 'pull request ready', at: ago(4), url: 'u9', action: 'Review PR' }
+  ])
+  assert.equal(f.waitingNotShown, 0)
   assert.equal(f.activity[0].text, 'pushed 2 commits to link-pilot/fix')
   assert.equal(f.map.groups[1].repos[0].name, 'link-pilot')
   assert.equal(f.map.groups[1].repos[0].tasks[0].text.length <= 24, true)
   assert.equal(f.map.groups[1].repos[0].tasks[0].state, 'working')
   assert.equal(f.thread.url, 'u8')
-  assert.deepEqual(f.usage.split.map((s) => s.name), ['link-pilot', 'HobbyHub'])
   assert.equal(f.health[1].ok, false)
   assert.match(f.health[0].text, /up · last ping 3 min ago/)
 })
@@ -90,7 +95,6 @@ test('public feed hides private names, task text and server details', () => {
   assert.equal(f.thread.title, 'task in a private repo · content hidden')
   assert.equal(f.thread.url, null)
   assert.equal(f.thread.messages[0].text, 'Opens a pull request.')
-  assert.deepEqual(f.usage.split.map((s) => s.name), ['private repos', 'HobbyHub'])
   assert.deepEqual(f.health.map((h) => h.name), ['web', 'host'])
   assert.equal(f.health[1].text, 'needs attention')
   assert.doesNotThrow(() => assertNoPrivateNames(f, inp.snapshot))
@@ -120,38 +124,179 @@ test('a quiet desk without any data still makes a valid feed', () => {
   assert.equal(f.map.agents.find((a) => a.id === 'worker').state, 'idle')
 })
 
-test('roles come from the agent events, not from the usage report', () => {
-  const agent = (f, id) => f.map.agents.find((a) => a.id === id)
-  // The exporter says active, but no event says so: idle, for as long as the exporter saw.
+const agent = (f, id) => f.map.agents.find((a) => a.id === id)
+
+test('right after a restart of the desk, no news instead of idle', () => {
+  // The exporter says active, but no event says so: nothing is known yet.
   const quiet = buildFeed('owner', input({ agents: undefined, usage: usageReport({ assistant: { active: true, lastActivityAt: ago(30) } }) }))
   assert.equal(quiet.status.state, 'idle')
-  assert.equal(agent(quiet, 'assistant').status, 'idle 30 min')
-
-  const busy = buildFeed('owner', input({
-    agents: agentsAfter([
-      { at: ago(10) },
-      { kind: 'subagent_start', agentType: 'worker', at: ago(8) },
-      { kind: 'subagent_stop', agentType: 'worker', at: ago(4) },
-      { kind: 'subagent_start', agentType: 'reviewer', at: ago(3) }
-    ])
-  }))
-  assert.equal(agent(busy, 'assistant').state, 'working')
-  assert.equal(agent(busy, 'assistant').since, ago(10))
-  assert.equal(agent(busy, 'reviewer').status, 'reviewing')
-  assert.equal(agent(busy, 'worker').state, 'idle')
-  assert.equal(agent(busy, 'worker').status, 'idle 4 min')
-  assert.equal(agent(busy, 'worker').since, ago(4))
-  assert.equal(busy.map.pillar.working, 2)
-  assert.deepEqual(busy.map.links, [{ from: 'reviewer', to: 'assistant', kind: 'review' }])
+  for (const id of ['assistant', 'worker', 'reviewer', 'security-officer']) {
+    assert.equal(agent(quiet, id).state, 'idle')
+    assert.equal(agent(quiet, id).status, 'No news since the desk restarted')
+  }
 })
 
-test('a role working with no event for 20 minutes shows as stale', () => {
-  const f = buildFeed('owner', input({ agents: agentsAfter([{ kind: 'subagent_start', agentType: 'worker', at: ago(21) }]) }))
-  const worker = f.map.agents.find((a) => a.id === 'worker')
-  assert.equal(worker.state, 'stale')
-  assert.equal(worker.status, 'stale?')
-  assert.equal(worker.since, ago(1))
+test('an empty session only: the Secretary is not working', () => {
+  const f = buildFeed('owner', input({ agents: agentsAfter([{ session: 'remote-control', at: ago(45) }]) }))
+  assert.equal(agent(f, 'assistant').state, 'idle')
+  assert.equal(agent(f, 'assistant').status, 'No news since the desk restarted')
   assert.equal(f.status.state, 'idle')
+  assert.equal(f.map.pillar.working, 0)
+})
+
+test('an empty session next to a working one shows the work', () => {
+  const f = buildFeed('owner', input({
+    agents: agentsAfter([
+      { session: 'remote-control', at: ago(45) },
+      { session: 'mine', at: ago(10) },
+      { session: 'mine', kind: 'subagent_start', agentType: 'worker', at: ago(8) },
+      { session: 'mine', kind: 'subagent_start', agentType: 'reviewer', at: ago(3) }
+    ])
+  }))
+  assert.equal(agent(f, 'assistant').state, 'working')
+  assert.equal(agent(f, 'assistant').since, ago(8))
+  assert.equal(agent(f, 'worker').status, 'working')
+  assert.equal(agent(f, 'reviewer').status, 'reviewing')
+  assert.equal(f.map.pillar.working, 3)
+  assert.deepEqual(f.map.links, [{ from: 'reviewer', to: 'assistant', kind: 'review' }])
+})
+
+test('a finished subagent is idle since its stop', () => {
+  const f = buildFeed('owner', input({
+    agents: agentsAfter([{ kind: 'subagent_start', agentType: 'worker', at: ago(8) }, { kind: 'subagent_stop', agentType: 'worker', at: ago(4) }])
+  }))
+  assert.equal(agent(f, 'worker').state, 'idle')
+  assert.equal(agent(f, 'worker').status, 'idle 4 min')
+  assert.equal(agent(f, 'worker').since, ago(4))
+})
+
+test('a run without a sign of life: the real number of minutes', () => {
+  const agents = agentsAfter([rang(ago(35))])
+  const f = buildFeed('owner', input({ agents }))
+  const secretary = agent(f, 'assistant')
+  assert.equal(secretary.state, 'stale')
+  assert.equal(secretary.status, 'No sign of life for 35 min')
+  assert.equal(secretary.since, ago(15))
+  assert.equal(f.status.state, 'idle')
+  const worker = agent(buildFeed('owner', input({ agents: agentsAfter([{ kind: 'subagent_start', agentType: 'worker', at: ago(21) }]) })), 'worker')
+  assert.equal(worker.status, 'No sign of life for 21 min')
+})
+
+test('a failed run: the Secretary says so until the next run starts', () => {
+  const failed = buildFeed('owner', input({ agents: agentsAfter([rang(ago(30)), { kind: 'doorbell_done', session: null, at: ago(10), data: { result: 'failed' } }]) }))
+  assert.equal(agent(failed, 'assistant').state, 'idle')
+  assert.equal(agent(failed, 'assistant').status, 'Last run failed')
+  assert.equal(failed.recent[0].text, 'run failed')
+  const ok = buildFeed('owner', input({ agents: agentsAfter([rang(ago(30)), { kind: 'doorbell_done', session: null, at: ago(10), data: { result: 'ok' } }]) }))
+  assert.equal(agent(ok, 'assistant').status, 'idle 10 min')
+  assert.equal(ok.recent[0].text, 'run finished')
+  const next = buildFeed('owner', input({ agents: agentsAfter([rang(ago(30)), { kind: 'doorbell_done', session: null, at: ago(10), data: { result: 'failed' } }, rang(ago(1))]) }))
+  assert.equal(agent(next, 'assistant').status, 'working')
+})
+
+test('a new role shows up in the flow, the map and the count', () => {
+  const f = buildFeed('public', input({ agents: agentsAfter([{ kind: 'subagent_start', agentType: 'security-officer', at: ago(2), repo: 'vanoorschot-dev/link-pilot' }]) }))
+  assert.deepEqual(f.map.flow, ['me', 'assistant', 'worker', 'reviewer', 'security-officer', 'builder'])
+  assert.deepEqual(agent(f, 'security-officer'), { id: 'security-officer', name: 'Security officer', note: 'subagent', side: 'left', state: 'working', since: ago(2), status: 'checking security' })
+  assert.deepEqual(f.map.agents.map((a) => a.id), ['pa', 'reviewer', 'security-officer', 'me', 'assistant', 'builder', 'worker'])
+  assert.equal(f.stats.roles, 5)
+  assert.equal(f.map.pillar.roles, 5)
+  assert.equal(f.map.pillar.working, 2)
+  assert.deepEqual(f.recent[0], { at: ago(2), who: 'security-officer', text: 'started a security check in a private repo' })
+})
+
+// Two watched repos with what waits on Sebastiaan, for the waiting tests.
+function waitingInput(privConversations, pubConversations = []) {
+  const priv = repoResult({ fullName: 'vanoorschot-dev/link-pilot', private: true, conversations: privConversations })
+  const pub = repoResult({ fullName: 'SebastiaanvanOorschot/HobbyHub', private: false, conversations: pubConversations })
+  return input({ snapshot: { repos: [pub, priv], thread: null }, agents: undefined, timeZone: 'Europe/Amsterdam' })
+}
+const compare = { url: 'https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:b1', head: 'vanoorschot-assistant:b1' }
+
+test('the three kinds of waiting items, with their buttons and links', () => {
+  const inp = waitingInput([
+    conversation({ number: 1, title: 'Make a PR', labelled: true, labelAt: ago(50), compare, botCommentUrl: 'c1' }),
+    conversation({ number: 2, title: 'A question', labelled: true, labelAt: ago(40), botCommentUrl: 'c2' }),
+    conversation({ number: 3, title: 'The fix', labelled: true, labelAt: ago(30), createdAt: ago(70) }),
+    conversation({ kind: 'pr', number: 4, title: 'Fix it', url: 'u4', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#3'] })
+  ])
+  const f = buildFeed('owner', inp)
+  assert.deepEqual(f.waiting, [
+    { title: 'Open the pull request for link-pilot#1 — Make a PR', meta: 'the branch is ready, no pull request yet', at: ago(50), url: compare.url, action: 'Open PR' },
+    { title: 'Answer link-pilot#2 — A question', meta: 'the agents need your answer', at: ago(40), url: 'c2', action: 'Answer' },
+    { title: 'Review and merge link-pilot#4 — Fix it', meta: 'pull request ready · closes link-pilot#3', at: ago(20), url: 'u4', action: 'Review PR' }
+  ])
+  assert.equal(f.stats.waiting, 3)
+  assert.equal(agent(f, 'me').status, '3 waiting')
+
+  const pub = buildFeed('public', inp)
+  assert.deepEqual(pub.waiting, [])
+  assert.equal(pub.waitingNotShown, 0)
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
+  assert.doesNotMatch(JSON.stringify(pub), /link-pilot|compare|Make a PR/)
+})
+
+test('an open pull request without the label is not shown', () => {
+  const f = buildFeed('owner', waitingInput([conversation({ kind: 'pr', number: 63, createdAt: ago(10) })]))
+  assert.deepEqual(f.waiting, [])
+  assert.equal(f.stats.waiting, 0)
+})
+
+test('an answer by Sebastiaan after the label: not shown, the Secretary is queued', () => {
+  // He answered on #52 at 01:07 Amsterdam time, after the label.
+  const answeredAt = '2026-12-16T00:07:00.000Z'
+  const inp = waitingInput([
+    conversation({ number: 52, labelled: true, labelAt: '2026-12-15T23:00:00.000Z', ownerAnsweredAt: answeredAt }),
+    conversation({ kind: 'pr', number: 63, createdAt: '2026-12-15T22:00:00.000Z', closes: ['vanoorschot-dev/link-pilot#52'] })
+  ])
+  // The doorbell run of the day before went stale: queued wins over stale.
+  inp.agents = agentsAfter([rang(ago(60 * 12))])
+  const f = buildFeed('owner', inp)
+  assert.deepEqual(f.waiting, [])
+  assert.equal(f.stats.waiting, 0)
+  const secretary = agent(f, 'assistant')
+  // a state the page already knows; the queue is in the status line
+  assert.equal(secretary.state, 'idle')
+  assert.equal(secretary.since, answeredAt)
+  assert.equal(secretary.status, 'queued: your comment on link-pilot#52 (01:07), starts at the next doorbell run')
+
+  const pub = buildFeed('public', inp)
+  assert.equal(agent(pub, 'assistant').status, 'queued: an answer from Sebastiaan, starts at the next doorbell run')
+  // when he answered is owner-only too
+  assert.equal(agent(pub, 'assistant').since, null)
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
+  assert.doesNotMatch(JSON.stringify(pub), /link-pilot|#52/)
+})
+
+test('an issue together with its pull request is one line', () => {
+  const inp = waitingInput(
+    [conversation({ number: 51, title: 'Desk words', labelled: true, labelAt: ago(90) })],
+    [conversation({ kind: 'pr', number: 8, title: 'Plain words', url: 'u8', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#51'] })]
+  )
+  const f = buildFeed('owner', inp)
+  assert.equal(f.waiting.length, 1)
+  assert.equal(f.waiting[0].title, 'Review and merge HobbyHub#8 — Plain words')
+  assert.equal(f.waiting[0].meta, 'pull request ready · closes link-pilot#51')
+})
+
+test('a pull request that closes two waiting issues names both', () => {
+  const f = buildFeed('owner', waitingInput([
+    conversation({ number: 51, labelled: true, labelAt: ago(90) }),
+    conversation({ number: 52, labelled: true, labelAt: ago(80) }),
+    conversation({ kind: 'pr', number: 8, title: 'Both', url: 'u8', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#51', 'vanoorschot-dev/link-pilot#52'] })
+  ]))
+  assert.equal(f.waiting.length, 1)
+  assert.equal(f.waiting[0].meta, 'pull request ready · closes link-pilot#51, link-pilot#52')
+})
+
+test('more than five waiting items: the feed says how many are not shown', () => {
+  const many = Array.from({ length: 7 }, (_, i) => conversation({ number: i + 1, labelled: true, labelAt: ago(70 - i) }))
+  const f = buildFeed('owner', waitingInput(many))
+  assert.equal(f.waiting.length, 5)
+  assert.equal(f.waitingNotShown, 2)
+  assert.equal(f.stats.waiting, 7)
+  // longest waiting first
+  assert.equal(f.waiting[0].at, ago(70))
 })
 
 test('recent agent events hide private repos in the public feed', () => {
@@ -185,9 +330,18 @@ test('plan limits, until a window resets', () => {
   assert.deepEqual(buildFeed('public', input({ agents: undefined })).usage.limits, { fiveHour: null, sevenDay: null, asOf: null })
 })
 
-test('a usage repo we do not know counts as private', () => {
-  const f = buildFeed('public', input({ usage: usageReport({ repos: [{ repo: 'mystery', tokens: 5 }] }) }))
-  assert.deepEqual(f.usage.split, [{ name: 'private repos', pct: 100 }])
+test('unknown usage is said, not guessed', () => {
+  for (const viewer of ['owner', 'public']) {
+    const f = buildFeed(viewer, input({ usage: usageReport({ repos: [{ repo: 'mystery', tokens: 5 }] }) }))
+    assert.equal(f.usage.tokens, 4000)
+    assert.equal(f.usage.tokensScope, 'sessions on the agent VM only')
+    // by repo is left out, in a shape the page already draws
+    assert.deepEqual(f.usage.split, [])
+    assert.equal(f.usage.splitLabel, 'by repo: not known yet')
+  }
+  const none = buildFeed('public', { snapshot: null, usage: null, health: null, now: NOW })
+  assert.equal(none.stats.uptime30d, null)
+  assert.deepEqual(none.usage.limits, { fiveHour: null, sevenDay: null, asOf: null })
 })
 
 test('time since', () => {

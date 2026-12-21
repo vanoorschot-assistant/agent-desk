@@ -34,14 +34,16 @@ exporter's service token (`ACCESS_SERVICE_CLIENT_ID`). Anything else gets
 | `repos` | at most 50; `owner/name` or `name`, letters, digits, `.`, `_`, `-` |
 | `assistant`, `reviewer` | `active` true/false; `lastActivityAt` a time or `null` |
 
-The `assistant` and `reviewer` fields are still checked, but no longer
-decide who is working: that comes from the agent events below. Their
-`lastActivityAt` only fills in "idle for …" until the first event after a
-restart.
+The `assistant` and `reviewer` fields are still checked, but the feed no
+longer uses them: who is working comes from the agent events below, and
+before the first event after a restart the desk says it has no news.
+`repos` is checked and kept too, but not shown: it counts every session
+under the folder it started in, so "by repo" is left out of
+the feed until that is solved.
 
 The latest report is kept in `/data/usage.json`, so a restart doesn't lose
-it. A repo the service doesn't know as public counts as private in the
-public feed.
+it. Its tokens and sessions count the sessions on the agent VM only; the
+feed says so.
 
 # Agent events
 
@@ -76,23 +78,39 @@ a body never reaches a feed.
 |---|---|
 | `kind` | `session_start`, `session_end`, `subagent_start`, `subagent_stop`, `stop`, `doorbell_rang`, `doorbell_done` or `limits` |
 | `session` | Claude Code's session id: letters, digits, `.`, `_`, `:`, `-`, at most 100. Needed for the first five kinds; may be `null` for the doorbell and limits |
-| `agentType` | `worker`, `reviewer` or `null` (any other subagent) |
+| `agentType` | `worker`, `reviewer`, `security-officer` or `null` (any other subagent). The list is `SUBAGENT_ROLES` in `src/roles.js`. |
 | `repo` | `owner/name`, `name` or `null` |
 | `at` | when it happened; a time in the future counts as now |
-| `data` | ignored, except for `limits` |
+| `data` | ignored, except for `limits` and `doorbell_done` |
 | whole body | at most 4 KB |
+
+`doorbell_done` keeps `data.result`: `ok` or `failed` (anything else is
+kept as unknown). The doorbell sends it as `{"result": "ok"}` or
+`{"result": "failed"}`.
 
 How the desk reads them:
 
-- **Assistant** works from `session_start` until `stop` or `session_end` of
-  that session; a subagent event in between also counts as working.
-- **Worker** and **reviewer** work from their `subagent_start` until their
-  `subagent_stop` (or the session's `stop` / `session_end`).
-- A role that is working but has had no event for 20 minutes shows as
-  `stale`: a lost stop event can't leave it busy forever.
-- A session that never ends (a crash) is forgotten after 24 hours.
-- The state lives in memory: after a restart every role is idle until the
-  next event.
+- **The Secretary** (`assistant`) works from `doorbell_rang` until
+  `doorbell_done`, and in any session (also one Sebastiaan starts himself)
+  while a subagent works, also a subagent that is no role on the desk.
+  `session_start` alone is not work: after VM 100 restarts, Remote Control
+  opens an empty session by itself.
+- During a doorbell run any event from the agent VM is a sign of life (the
+  doorbell can't say which session it started).
+- **Worker**, **reviewer** and **security officer** work from their
+  `subagent_start` until their `subagent_stop` or the session's
+  `session_end`. A `stop` doesn't end them: it ends the main agent's turn,
+  and a subagent started in the background goes on after it (its
+  `SubagentStop` hook is async and can arrive later).
+- A role that is working but has had no sign of life for 20 minutes shows
+  as `stale` ("No sign of life for 25 min"): a lost stop event can't leave
+  it busy forever.
+- `doorbell_done` with `failed`: the Secretary shows "Last run failed"
+  until the next `doorbell_rang`.
+- A session or doorbell run without any event for 24 hours (a crash) is
+  forgotten.
+- The state lives in memory: after a restart a role says "No news since the
+  desk restarted" until an event about it arrives.
 
 ## Plan limits
 
