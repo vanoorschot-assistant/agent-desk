@@ -38,15 +38,17 @@ redacted in the public feed.
 | `generatedAt` | time | |
 | `status` | `{ state: "working" \| "idle", text }` | Pill in the header and on the card. |
 | `latest` | `{ text, at }` | Last line on the homepage card. |
-| `stats` | `{ tasksDone7d, prsMerged7d, waiting, roles, uptime30d }` | Numbers; `uptime30d` in percent, or `null` while unknown (shown as —). |
-| `waiting` | `[{ title, meta, at, url, action }]` | *owner*; `[]` in the public feed. |
-| `map.pillar` | `{ roles, sessions, working }` | |
+| `stats` | `{ tasksDone7d, prsMerged7d, waiting, roles, uptime30d }` | Numbers; `uptime30d` in percent, or `null` while unknown (shown as —). `roles` counts the flow without Sebastiaan: the Secretary, the subagent roles and the builder. |
+| `waiting` | `[{ title, meta, at, url, action }]` | *owner*; at most 5, longest waiting first; `[]` in the public feed. See "Waiting on you" below. |
+| `waitingNotShown` | number | *owner*: how many waiting items are past the first 5; `0` in the public feed. `stats.waiting` is the total. |
+| `map.pillar` | `{ roles, sessions, working }` | `roles` as `stats.roles`. |
 | `map.agents` | `[{ id, name, note?, side: "left" \| "right", state, since, status, star? }]` | See "Agents" below. |
+| `map.flow` | `[id]` | The agent ids of the flow row, left to right: `me`, `assistant`, the subagent roles, `builder`. A new role appears here by itself. |
 | `map.groups` | `[{ side, label, repos: [{ name, agent, tasks: [{ text, status, state }] }] }]` | One group per side. `agent` is an agent `id`; at most 2 tasks per repo are drawn. Private names *owner*. |
 | `map.links` | `[{ from, to, kind: "review" }]` | Dashed lines between agents. |
 | `activity` | `[{ at, role, who, text }]` | GitHub activity, newest first. `role`: `me`, `pa`, `assistant`, `reviewer`, `builder`, `server`. |
 | `recent` | `[{ at, who, text }]` | The last 20 agent events, newest first. See "Recent" below. |
-| `usage` | `{ days: [{ date, tokens }], sessions, tokens, splitLabel, split: [{ name, pct }], limits }` | `date` is `YYYY-MM-DD`. Public split shows private repos as one "private repos" line. `limits`: see below. |
+| `usage` | `{ days: [{ date, tokens }], sessions, tokens, tokensScope, splitLabel, split: [{ name, pct }], limits }` | `date` is `YYYY-MM-DD`. `tokensScope` says what the numbers count: `sessions on the agent VM only`. `split` is `[]` and `splitLabel` `by repo: not known yet` until the exporter can tell repos apart (assistant#40). `limits`: see below. |
 | `thread` | `{ title, url \| null, messages: [{ at, role, who, text }] }` | One finished task. Text *owner*. |
 | `health` | `[{ name, ok, text }]` | Server tiles. Details *owner*. |
 
@@ -54,29 +56,83 @@ redacted in the public feed.
 
 | `id` | `state` comes from |
 |---|---|
-| `assistant`, `worker`, `reviewer` | the agent events from the hooks on the agent VM: working from start to stop |
+| `assistant` (the Secretary) | the agent events: working during a doorbell run (`doorbell_rang` until `doorbell_done`), and in any session while a subagent works. A session that only started is not work. |
+| `worker`, `reviewer`, `security-officer` | the agent events: working from their `subagent_start` until their `subagent_stop` or the end of the session. The subagent roles come from one list in this service (`src/roles.js`). |
 | `builder` | GitHub Actions runs of the private repos |
 | `pa` | always `idle`; `status` says when the PA last committed |
-| `me` | always `waiting`; `status` says how many tasks wait |
+| `me` | always `waiting`; `status` says how many items wait |
 
 `state` is one of:
 
 - `working` — started and not stopped yet;
 - `idle` — not working;
-- `waiting` — Sebastiaan, with tasks waiting for him;
-- `stale` — working, but no event for 20 minutes: probably a lost stop
-  event, so the page shouldn't look confidently busy (`status` is `stale?`).
+- `waiting` — Sebastiaan, with items waiting for him;
+- `stale` — working, but no sign of life for 20 minutes: probably a lost
+  stop event, so the page shouldn't look confidently busy.
+
+When Sebastiaan answered after the label and the next doorbell run picks
+it up, the Secretary is `idle` and `status` says it is queued (see below).
+
+`status` is the line under the name, in plain words:
+
+| When | `status` |
+|---|---|
+| working | `working`, `reviewing`, `checking security`, `testing` |
+| `stale` | `No sign of life for 35 min` (the real time since the last event; pushed again whenever the text changes: every minute, after an hour every hour) |
+| the Secretary, queued (`state` is `idle`) | owner: `queued: your comment on assistant#52 (01:07), starts at the next doorbell run` (clock time in `TIME_ZONE`); public: `queued: an answer from Sebastiaan, starts at the next doorbell run` |
+| the Secretary's last doorbell run failed | `Last run failed`, until the next run starts |
+| idle | `idle 12 min` |
+| nothing known since the desk restarted | `No news since the desk restarted` |
 
 `since` is when `state` last changed (for `stale`: 20 minutes after the last
-event), or `null` while unknown, e.g. right after a restart.
+sign of life; for the queued Secretary: Sebastiaan's answer, owner only), or
+`null` while unknown, e.g. right after a restart, and for the queued
+Secretary in the public feed.
+
+### Waiting on you
+
+Only the label `needs-sebastiaan` makes something wait on him. An open pull
+request without it (on itself or on the issue it closes) is still with the
+agents and is not shown.
+
+| Situation | `title` starts with | `action` | `url` |
+|---|---|---|---|
+| The Secretary's newest comment with a compare link, and no open pull request from that branch yet | `Open the pull request for` | `Open PR` | the compare link |
+| An open pull request that isn't a draft, where the pull request or its issue has the label | `Review and merge` | `Review PR` | the pull request |
+| Anything else with the label | `Answer` | `Answer` | the bot's newest comment (the issue if there is none) |
+
+- A compare link counts only from the bot, only from its newest comment
+  that has one (also when that link is no good), and only if it starts
+  with `https://github.com/vanoorschot-dev/`, points to the same repo,
+  compares a branch of the bot (`...vanoorschot-assistant:…`) and has no
+  `.` or `..` path segments (a browser would rewrite those to another
+  address). Only the first 10 000 characters of a comment are searched.
+- An issue and the pull request that closes it (`Closes #12` or
+  `Closes owner/repo#12` in its description, or the branch of the issue's
+  compare link) are one line; `meta` then says `closes <repo>#<number>`,
+  naming every waiting issue it closes. Only pull requests opened by the
+  bot or Sebastiaan (their author, not the branch they come from) are
+  joined to an issue: anyone can open one on a public repo, also from a
+  branch of the bot's public fork. Someone else's pull request is shown
+  only if it has the label itself, and without the label its comments and
+  reviews are not read.
+- `at` is how long it has really been waiting: since the label was set, and
+  for a pull request to review not before it was opened. The label time
+  comes from the newest page of the item's events; if it isn't there, it is
+  unknown and `at` is when the item was opened.
+- A comment or review by Sebastiaan after the label takes the item off the
+  list at once (the doorbell removes the label only at its next run); the
+  Secretary's status says it is queued. Without a known label time an item
+  is never taken off this way.
 
 ### Recent
 
 What the agents just did, from their events: `who` is `assistant`,
-`worker`, `reviewer` or `doorbell`; `text` is a short line such as
-`started working in HobbyHub` or `finished`. In the public feed a private
-repo shows as `a private repo`. Names and states only: no prompts, tool
-input or file contents ever reach the service.
+`worker`, `reviewer`, `security-officer` or `doorbell`; `text` is a short
+line such as `started working in HobbyHub`, `finished`, `run finished` or
+`run failed`. In the public feed a private repo shows as `a private repo`.
+Names and states only: no prompts, tool input or file contents ever reach
+the service.
 
 ### Plan limits
 

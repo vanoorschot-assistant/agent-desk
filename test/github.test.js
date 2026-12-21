@@ -1,9 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createGitHub, describeEvent, readRepo, readThread, roleOf } from '../src/github.js'
+import { closedBy, compareLinkIn, createGitHub, describeEvent, readRepo, readThread, roleOf } from '../src/github.js'
+import { whatWaits } from '../src/waiting.js'
 import { NOW, ago, testConfig } from './helpers.js'
 
 const cfg = testConfig({ githubTokens: { 'vanoorschot-dev': 'tok-org' } })
+const BOT = cfg.assistantLogin
 const priv = { fullName: 'vanoorschot-dev/link-pilot', owner: 'vanoorschot-dev', name: 'link-pilot', private: true }
 const pub = { fullName: 'SebastiaanvanOorschot/HobbyHub', owner: 'SebastiaanvanOorschot', name: 'HobbyHub', private: false }
 
@@ -76,11 +78,14 @@ test('the client sends the owner token and reuses answers on 304', async () => {
   await assert.rejects(noToken.get('/x', 'other'), /403/)
 })
 
+// Answers by path prefix; the first match wins. The real getNewest reads the
+// last page; here every list has one page.
 function fakeGh(routes) {
-  return { get: async (path) => {
+  const get = async (path) => {
     for (const [prefix, data] of routes) if (path.startsWith(prefix)) return typeof data === 'function' ? data(path) : data
     throw new Error(`unexpected ${path}`)
-  } }
+  }
+  return { get, getNewest: get }
 }
 
 test('reads a private repo: tasks, merged work, PA commits, the runner', async () => {
@@ -88,9 +93,25 @@ test('reads a private repo: tasks, merged work, PA commits, the runner', async (
   const gh = fakeGh([
     [`${base}/pulls/7/commits`, [{ commit: { author: { email: 'noreply@anthropic.com' } } }]],
     [`${base}/pulls/6/commits`, () => { throw new Error('nope') }],
+    [`${base}/issues?state=open&labels=needs-sebastiaan`, [
+      { number: 5, title: 'Question', html_url: 'u5', created_at: ago(300), labels: [{ name: 'needs-sebastiaan' }] }
+    ]],
+    [`${base}/issues/5/events`, [
+      { event: 'labeled', label: { name: 'needs-sebastiaan' }, created_at: ago(200) },
+      { event: 'labeled', label: { name: 'other' }, created_at: ago(30) },
+      { event: 'labeled', label: { name: 'needs-sebastiaan' }, created_at: ago(40) }
+    ]],
+    [`${base}/issues/5/comments`, [
+      { user: { login: 'vanoorschot-assistant' }, body: 'Ready: https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:fix-it.', html_url: 'c1', created_at: ago(45) },
+      { user: { login: 'SebastiaanvanOorschot' }, body: 'ok', html_url: 'c2', created_at: ago(20) },
+      { user: { login: 'vanoorschot-assistant' }, body: 'Started.', html_url: 'c3', created_at: ago(10) }
+    ]],
+    [`${base}/issues/`, []],
+    [`${base}/pulls/9/reviews`, [{ user: { login: 'SebastiaanvanOorschot' }, submitted_at: ago(15) }, { user: { login: 'vanoorschot-assistant' }, submitted_at: ago(5) }]],
+    [`${base}/pulls/`, () => []],
     [`${base}/events`, [{ type: 'PushEvent', payload: { size: 1, ref: 'refs/heads/a', head: 'pa1' }, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(3) }]],
     [`${base}/pulls`, [
-      { number: 9, state: 'open', title: 'Open one', html_url: 'u9', user: { login: 'vanoorschot-assistant' }, updated_at: ago(2), draft: false, labels: [] },
+      { number: 9, state: 'open', title: 'Open one', html_url: 'u9', user: { login: 'vanoorschot-assistant' }, created_at: ago(50), updated_at: ago(2), draft: false, labels: [], body: 'Closes #5', head: { label: 'Vanoorschot-Assistant:fix-it' } },
       { number: 8, state: 'closed', merged_at: ago(60), title: 'Merged', user: { login: 'SebastiaanvanOorschot' } },
       { number: 7, state: 'open', title: 'PA work', html_url: 'u7', user: { login: 'SebastiaanvanOorschot' }, updated_at: ago(1), draft: true, labels: [], head: { sha: 'q', repo: { owner: { login: 'vanoorschot-dev' } } } },
       { number: 6, state: 'open', title: 'Broken lookup', html_url: 'u6', user: { login: 'SebastiaanvanOorschot' }, updated_at: ago(500), draft: true, labels: [], head: { sha: 'r', repo: { owner: { login: 'vanoorschot-dev' } } } },
@@ -108,7 +129,35 @@ test('reads a private repo: tasks, merged work, PA commits, the runner', async (
   const r = await readRepo(gh, 'vanoorschot-dev/link-pilot', cfg, NOW)
   assert.equal(r.repo.private, true)
   assert.equal(r.activity[0].role, 'pa')
-  assert.deepEqual(r.openTasks.map((t) => [t.kind, t.number, t.waiting]), [['pr', 7, false], ['pr', 9, true], ['issue', 5, true], ['pr', 6, false]])
+  assert.deepEqual(r.openTasks.map((t) => [t.kind, t.number]), [['pr', 7], ['pr', 9], ['issue', 5], ['pr', 6]])
+  const conv = (n) => r.conversations.find((c) => c.number === n)
+  assert.deepEqual(r.conversations.map((c) => [c.kind, c.number, c.labelled]), [['issue', 5, true], ['pr', 9, false], ['pr', 7, false], ['pr', 6, false]])
+  assert.deepEqual(conv(5), {
+    kind: 'issue',
+    number: 5,
+    title: 'Question',
+    url: 'u5',
+    createdAt: ago(300),
+    draft: false,
+    labelled: true,
+    head: null,
+    closes: [],
+    // the newest time this label was set, not another label
+    labelAt: ago(40),
+    botCommentUrl: 'c3',
+    // from the newest bot comment that has one; the full stop is not part of the branch
+    compare: { url: 'https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:fix-it', head: 'vanoorschot-assistant:fix-it' },
+    ownerAnsweredAt: ago(20),
+    fromTeam: false
+  })
+  assert.equal(conv(9).head, 'vanoorschot-assistant:fix-it')
+  assert.equal(conv(9).fromTeam, true)
+  // Sebastiaan's own pull request, from the org's repo
+  assert.equal(conv(7).fromTeam, true)
+  assert.deepEqual(conv(9).closes, ['vanoorschot-dev/link-pilot#5'])
+  assert.equal(conv(9).ownerAnsweredAt, ago(15))
+  assert.equal(conv(9).labelAt, null)
+  assert.equal(conv(7).draft, true)
   assert.equal(r.prs.get(7).byPa, true)
   assert.equal(r.prs.get(6).byPa, false)
   assert.equal(r.mergedPrs7d, 1)
@@ -116,6 +165,152 @@ test('reads a private repo: tasks, merged work, PA commits, the runner', async (
   assert.equal(r.latestMerged.number, 8)
   assert.equal(r.paLastAt, ago(3))
   assert.deepEqual(r.builder, { running: true, lastRunAt: ago(1) })
+})
+
+test('a compare link counts only from the org and for the same repo', () => {
+  const assistant = { fullName: 'vanoorschot-dev/assistant', owner: 'vanoorschot-dev', name: 'assistant', private: true }
+  const good = 'See https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:desk-words'
+  assert.deepEqual(compareLinkIn(good, assistant, BOT), { url: good.slice(4), head: 'vanoorschot-assistant:desk-words' })
+  // a stranger's fork, another repo of the org, plain http, no link at all
+  assert.equal(compareLinkIn('https://github.com/stranger/assistant/compare/master...stranger:assistant:evil', assistant, BOT), null)
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/webserver/compare/main...vanoorschot-assistant:webserver:x', assistant, BOT), null)
+  assert.equal(compareLinkIn('http://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:x', assistant, BOT), null)
+  assert.equal(compareLinkIn(null, assistant, BOT), null)
+  // the short head form owner:branch, and a branch with a slash
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:b1', assistant, BOT).head, 'vanoorschot-assistant:b1')
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:feat/x', assistant, BOT).head, 'vanoorschot-assistant:feat/x')
+})
+
+test('a compare link with "." or ".." segments does not count: it could lead anywhere', () => {
+  const assistant = { fullName: 'vanoorschot-dev/assistant', owner: 'vanoorschot-dev', name: 'assistant', private: true }
+  // a browser makes these https://github.com/stranger/evil/pull/1 and https://github.com/stranger/x/compare/...
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:b1/../../../../stranger/evil/pull/1', assistant, BOT), null)
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/../../../stranger/x/compare/master...stranger:x:y', assistant, BOT), null)
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:b1/./x', assistant, BOT), null)
+  // percent-encoded dots end the link before them; what is left is the plain branch
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:b1/%2e%2e/%2e%2e/x', assistant, BOT).url, 'https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:b1/')
+})
+
+test('getNewest reads the last page of a list through the Link header', async () => {
+  const seen = []
+  const page = (data, link = null) => ({ status: 200, ok: true, json: async () => data, headers: { get: (h) => ({ link, etag: null })[h] ?? null } })
+  const fetchImpl = async (url) => {
+    seen.push(url)
+    if (url.endsWith('page=3')) return page([{ n: 3 }])
+    return page([{ n: 1 }], '<https://api.github.com/repos/o/r/issues/1/events?per_page=100&page=2>; rel="next", <https://api.github.com/repos/o/r/issues/1/events?per_page=100&page=3>; rel="last"')
+  }
+  const gh = createGitHub(cfg, { fetchImpl })
+  assert.deepEqual(await gh.getNewest('/repos/o/r/issues/1/events?per_page=100', 'o'), [{ n: 3 }])
+  assert.deepEqual(seen, ['https://api.github.com/repos/o/r/issues/1/events?per_page=100', 'https://api.github.com/repos/o/r/issues/1/events?per_page=100&page=3'])
+  // one page: no Link header, the first answer is the newest
+  const single = createGitHub(cfg, { fetchImpl: async () => page([{ n: 1 }]) })
+  assert.deepEqual(await single.getNewest('/repos/o/r/issues/2/events', 'o'), [{ n: 1 }])
+  // a Link to another host is not followed
+  const elsewhere = createGitHub(cfg, { fetchImpl: async () => page([{ n: 1 }], '<https://evil.test/x?page=9>; rel="last"') })
+  assert.deepEqual(await elsewhere.getNewest('/repos/o/r/issues/3/events', 'o'), [{ n: 1 }])
+})
+
+// One labelled issue #5 and one open pull request in link-pilot, with these
+// comments and events, as readRepo reads them.
+// `alsoLabelled`: more entries of the labelled list; `calls` collects every
+// path read.
+async function readOneIssue({ comments = [], events = [], pulls = [], alsoLabelled = [], calls = [] }) {
+  const base = '/repos/vanoorschot-dev/link-pilot'
+  const gh = fakeGh([
+    [`${base}/issues?state=open&labels=needs-sebastiaan`, [{ number: 5, title: 'Q', html_url: 'u5', created_at: ago(300) }, ...alsoLabelled]],
+    [`${base}/issues/5/events`, events],
+    [`${base}/issues/5/comments`, comments],
+    [`${base}/issues/`, []],
+    [`${base}/pulls/`, []],
+    [`${base}/pulls`, pulls],
+    [`${base}/actions/runs`, { workflow_runs: [] }],
+    [`${base}/`, []],
+    [base, { private: true }]
+  ])
+  const logged = (read) => (path, owner) => {
+    calls.push(path)
+    return read(path, owner)
+  }
+  return readRepo({ get: logged(gh.get), getNewest: logged(gh.getNewest) }, 'vanoorschot-dev/link-pilot', cfg, NOW)
+}
+const goodLink = 'https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:b1'
+
+test('a good compare link in a comment by someone other than the bot is ignored', async () => {
+  const r = await readOneIssue({ comments: [{ user: { login: 'stranger' }, body: goodLink, html_url: 'cx', created_at: ago(5) }] })
+  assert.equal(r.conversations[0].compare, null)
+  assert.equal(r.conversations[0].botCommentUrl, null)
+})
+
+test("the bot's newest comment with a compare link wins, also when its link is no good", async () => {
+  const r = await readOneIssue({
+    comments: [
+      { user: { login: 'vanoorschot-assistant' }, body: goodLink, html_url: 'c1', created_at: ago(50) },
+      { user: { login: 'vanoorschot-assistant' }, body: 'https://github.com/vanoorschot-dev/webserver/compare/main...vanoorschot-assistant:webserver:b2', html_url: 'c2', created_at: ago(10) }
+    ]
+  })
+  assert.equal(r.conversations[0].compare, null)
+  assert.equal(r.conversations[0].botCommentUrl, 'c2')
+})
+
+test('a label event not on the last page of events leaves the label time unknown', async () => {
+  // The fake's getNewest gives only the last page: other events, no label.
+  const r = await readOneIssue({ events: [{ event: 'assigned', created_at: ago(3) }], comments: [{ user: { login: 'SebastiaanvanOorschot' }, created_at: ago(2) }] })
+  assert.equal(r.conversations[0].labelAt, null)
+  assert.equal(r.conversations[0].ownerAnsweredAt, ago(2))
+})
+
+// An open pull request in link-pilot that says it closes #5.
+const openPr = (number, login, headOwner) => ({ number, state: 'open', title: 'T', html_url: `u${number}`, created_at: ago(9), updated_at: ago(9), draft: false, body: 'Closes #5', user: { login }, head: { label: `${headOwner}:b1`, sha: `s${number}`, repo: { owner: { login: headOwner } } } })
+const asLabelled = (pr) => ({ number: pr.number, title: pr.title, html_url: pr.html_url, created_at: pr.created_at, pull_request: {} })
+
+test("the author decides whose pull request it is, not the head branch", async () => {
+  // Anyone can open a pull request from a branch of the bot's public fork.
+  const fromBotFork = openPr(11, 'stranger', 'vanoorschot-assistant')
+  const r = await readOneIssue({
+    pulls: [fromBotFork, openPr(12, 'vanoorschot-assistant', 'vanoorschot-assistant'), openPr(13, 'SebastiaanvanOorschot', 'vanoorschot-dev')],
+    alsoLabelled: [asLabelled(fromBotFork)]
+  })
+  const team = Object.fromEntries(r.conversations.filter((c) => c.kind === 'pr').map((c) => [c.number, c.fromTeam]))
+  assert.deepEqual(team, { 11: false, 12: true, 13: true })
+})
+
+test("a stranger's pull request from the bot's fork does not take over the issue's line", async () => {
+  const r = await readOneIssue({
+    comments: [{ user: { login: 'vanoorschot-assistant' }, body: `Ready: ${goodLink}`, html_url: 'c1', created_at: ago(20) }],
+    events: [{ event: 'labeled', label: { name: 'needs-sebastiaan' }, created_at: ago(30) }],
+    pulls: [openPr(11, 'stranger', 'vanoorschot-assistant')]
+  })
+  const { lines } = whatWaits([r])
+  assert.deepEqual(lines.map((l) => [l.action, l.item.number]), [['open-pr', 5]])
+})
+
+test("an unlabelled pull request by someone else is not read further", async () => {
+  const calls = []
+  const r = await readOneIssue({ pulls: [openPr(11, 'stranger', 'stranger'), openPr(12, 'vanoorschot-assistant', 'vanoorschot-assistant')], calls })
+  assert.deepEqual(r.conversations.map((c) => c.number), [5, 12])
+  assert.equal(calls.some((p) => /\/(pulls|issues)\/11\//.test(p)), false)
+  assert.ok(calls.some((p) => p.includes('/pulls/12/reviews')))
+})
+
+test('a compare link must compare a branch of the bot', () => {
+  const assistant = { fullName: 'vanoorschot-dev/assistant', owner: 'vanoorschot-dev', name: 'assistant', private: true }
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...stranger:assistant:x', assistant, BOT), null)
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...Vanoorschot-Assistant:assistant:x', assistant, BOT).head, 'vanoorschot-assistant:x')
+})
+
+test('a long run of dots does not make the compare link search slow', () => {
+  const assistant = { fullName: 'vanoorschot-dev/assistant', owner: 'vanoorschot-dev', name: 'assistant', private: true }
+  const body = `https://github.com/vanoorschot-dev/assistant/compare/${'.'.repeat(60000)}`
+  const start = performance.now()
+  assert.equal(compareLinkIn(body, assistant, BOT), null)
+  assert.ok(performance.now() - start < 100)
+})
+
+test('a pull request body names the issues it closes', () => {
+  const desk = { fullName: 'vanoorschot-dev/agent-desk', owner: 'vanoorschot-dev', name: 'agent-desk' }
+  const body = 'Closes vanoorschot-dev/assistant#51. Fixes #3, resolved: https://github.com/SebastiaanvanOorschot/HobbyHub/issues/7\nSee #9'
+  assert.deepEqual(closedBy(body, desk), ['vanoorschot-dev/assistant#51', 'vanoorschot-dev/agent-desk#3', 'sebastiaanvanoorschot/hobbyhub#7'])
+  assert.deepEqual(closedBy(null, desk), [])
 })
 
 test('a public repo has no builder', async () => {
