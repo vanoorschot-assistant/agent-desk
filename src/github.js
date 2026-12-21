@@ -55,12 +55,13 @@ const WHO = { me: 'Sebastiaan', pa: 'PA', assistant: 'assistant', reviewer: 'rev
 // One GitHub event as an activity line. Returns null for events we don't show.
 // `text` is the full line; `publicText` is what the public feed may show.
 // `prs` is what the pull-request list knows per number: the event feed itself
-// leaves out titles and whether a PR was merged.
-export function describeEvent(ev, repo, config, paShas, prs = new Map()) {
+// leaves out titles and whether a PR was merged. `issueTitles` is the current
+// title per issue number, from the issue list.
+export function describeEvent(ev, repo, config, paShas, prs = new Map(), issueTitles = new Map()) {
   const p = ev.payload ?? {}
   const by = ev.actor?.login
   const hidden = (what) => `${what} · private repo`
-  const show = (full, generic) => ({ text: full, publicText: repo.private ? hidden(generic) : full })
+  const show = (full, generic, publicFull = full) => ({ text: full, publicText: repo.private ? hidden(generic) : publicFull })
   let role
   let line
 
@@ -109,11 +110,12 @@ export function describeEvent(ev, repo, config, paShas, prs = new Map()) {
       const ref = `${repo.name}#${issue.number}`
       role = roleOf(by, config)
       if (p.action === 'opened') {
-        // The payload's title is the one from when the issue was opened and the
-        // desk has no current one for issues: a renamed title may still name a
-        // private repo, so only the owner's line shows it.
-        const created = show(`created ${ref}`, 'created a task')
-        line = { ...created, text: issue.title ? `${created.text} — ${issue.title}` : created.text }
+        // The payload keeps the title from when the issue was opened; a renamed
+        // title may still name a private repo. The public line only shows the
+        // list's current title; the owner's line may fall back to the payload's.
+        const current = issueTitles.get(issue.number)
+        const withTitle = (title) => (title ? `created ${ref} — ${title}` : `created ${ref}`)
+        line = show(withTitle(current ?? issue.title), 'created a task', withTitle(current))
       } else if (p.action === 'closed') line = show(`closed ${ref}`, 'closed a task')
       else return null
       break
@@ -171,9 +173,10 @@ export async function readRepo(gh, fullName, config, now = Date.now()) {
     prs.set(pr.number, entry)
   }
 
-  const activity = events.map((ev) => describeEvent(ev, repo, config, paShas, prs)).filter(Boolean)
-
   const realIssues = issues.filter((i) => !i.pull_request)
+  const issueTitles = new Map(realIssues.map((i) => [i.number, i.title]))
+  const activity = events.map((ev) => describeEvent(ev, repo, config, paShas, prs, issueTitles)).filter(Boolean)
+
   const hasLabel = (item) => (item.labels ?? []).some((l) => (l.name ?? l) === config.waitingLabel)
 
   const openTasks = [
