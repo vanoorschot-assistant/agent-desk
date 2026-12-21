@@ -49,15 +49,38 @@ test('a repo that fails keeps its last good data', async () => {
   assert.equal(c.state.feeds.owner.stats.prsMerged7d, 1)
 })
 
+// A usage report is checked when it comes in, not per item in the feed: if
+// it ever named a private repo, only the last check before serving stops it.
+const leakyUsage = () => usageReport({ days: [{ date: 'link-pilot', tokens: 1, sessions: 1 }] })
+
 test('keeps the previous public feed when the new one would leak', async () => {
-  const c = createCollector({ config: testConfig(), gh: fakeGh({}), usage, events: createEventStore(), log: silent })
+  const report = { value: null }
+  const c = createCollector({ config: testConfig(), gh: fakeGh({}), usage: { get: () => report.value }, events: createEventStore(), log: silent })
   await c.run(NOW)
   const safe = c.state.feeds.public
-  // Pretend a private repo name ended up in a public line.
-  c.state.snapshot.repos[1].activity.push({ at: ago(1), role: 'assistant', who: 'assistant', text: 'x', publicText: 'pushed to link-pilot', publicPlain: 'pushed to link-pilot', private: true })
+  report.value = leakyUsage()
   c.rebuild(NOW)
   assert.equal(c.state.feeds.public, safe)
   assert.match(c.state.lastError, /private repo/)
+})
+
+test('one public line that would name a private repo is left out, logged once; the rest is served', async () => {
+  const log = logLines()
+  const c = createCollector({ config: testConfig(), gh: fakeGh({}), usage, events: createEventStore(), log })
+  await c.run(NOW)
+  // Pretend a private repo name ended up in a public line.
+  const leaky = { at: ago(1), role: 'assistant', who: 'assistant', text: 'pushed to link-pilot/x', publicText: 'pushed to link-pilot', publicPlain: 'pushed to link-pilot', repo: 'vanoorschot-dev/link-pilot', private: true }
+  const fine = { at: ago(2), role: 'me', who: 'Sebastiaan', text: 'closed HobbyHub#5', publicText: 'closed HobbyHub#5', publicPlain: 'closed HobbyHub#5', repo: 'SebastiaanvanOorschot/HobbyHub', private: false }
+  c.state.snapshot.repos[1].activity.push(leaky)
+  c.state.snapshot.repos[0].activity.push(fine)
+  c.rebuild(NOW)
+  c.rebuild(NOW)
+  const pub = c.state.feeds.public
+  assert.equal(c.state.lastError, null)
+  assert.deepEqual(pub.activity.map((a) => a.text), ['closed HobbyHub#5'])
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, c.state.snapshot))
+  assert.deepEqual(c.state.feeds.owner.activity.map((a) => a.text), ['pushed to link-pilot/x', 'closed HobbyHub#5'])
+  assert.deepEqual(log.lines, [`agent-desk: public feed: activity vanoorschot-dev/link-pilot@${ago(1)} names a private repo; left out`])
 })
 
 test('a webhook refresh reads only that repo and hands the feeds on', async () => {
@@ -91,9 +114,10 @@ function logLines() {
 test('a leak on the first round: the owner feed and the starting public feed', () => {
   const log = logLines()
   const pushed = []
-  const c = createCollector({ config: testConfig(), gh: fakeGh({}), usage, events: createEventStore(), onFeeds: (f) => pushed.push(f), log })
-  const leaky = { at: ago(1), role: 'assistant', who: 'assistant', text: 'pushed to link-pilot/x', publicText: 'pushed to link-pilot', publicPlain: 'pushed to link-pilot', private: true }
-  c.state.snapshot = { repos: [repoResult({ fullName: 'vanoorschot-dev/link-pilot', private: true, activity: [leaky] })], thread: null }
+  const report = { value: leakyUsage() }
+  const c = createCollector({ config: testConfig(), gh: fakeGh({}), usage: { get: () => report.value }, events: createEventStore(), onFeeds: (f) => pushed.push(f), log })
+  const line = { at: ago(1), role: 'assistant', who: 'assistant', text: 'pushed to link-pilot/x', publicText: 'pushed 1 commit · private repo', publicPlain: 'pushed 1 commit · private repo', private: true }
+  c.state.snapshot = { repos: [repoResult({ fullName: 'vanoorschot-dev/link-pilot', private: true, activity: [line] })], thread: null }
   c.rebuild(NOW)
   assert.equal(c.state.feeds.owner.viewer, 'owner')
   assert.equal(c.state.feeds.owner.activity[0].text, 'pushed to link-pilot/x')
@@ -108,7 +132,7 @@ test('a leak on the first round: the owner feed and the starting public feed', (
   assert.equal(pushed.at(-1), c.state.feeds)
 
   // The next clean round replaces the starting feed.
-  c.state.snapshot = { repos: [repoResult({ fullName: 'vanoorschot-dev/link-pilot', private: true })], thread: null }
+  report.value = null
   c.rebuild(NOW)
   assert.equal(c.state.feeds.public.status.text, 'idle')
   assert.equal(c.state.lastError, null)
@@ -159,13 +183,21 @@ function liveGh(state = {}) {
         { type: 'PushEvent', payload: { size: 1, ref: 'refs/heads/webserver-route', head: 'h10' }, actor: { login: BOT }, created_at: ago(30) }
       ]
     },
-    // A second public repo, whose pull request names the first.
+    // A second public repo, whose pull request names the first. With
+    // `strangers`, someone else's open issue names a private repo, and
+    // Sebastiaan merged someone else's pull request.
     HobbyHub: {
-      issues: [],
+      issues: state.strangers ? [{ number: 5, state: 'open', title: 'Fix webserver#901', html_url: 'u5', created_at: ago(30), updated_at: ago(5), user: { login: 'stranger' } }] : [],
       labelled: [],
       comments: {},
-      pulls: [pull('HobbyHub', 3, 'Link the agent-desk page', { state: 'open' })],
-      events: [{ type: 'PullRequestEvent', payload: { action: 'opened', number: 3 }, actor: { login: BOT }, created_at: ago(1) }]
+      pulls: [
+        pull('HobbyHub', 3, 'Link the agent-desk page', { state: 'open' }),
+        ...(state.strangers ? [pull('HobbyHub', 6, 'A stranger title', { state: 'closed', merged_at: ago(10), merged_by: { login: ME }, user: { login: 'stranger' }, head: { label: 'stranger:x', sha: 'h6', repo: { owner: { login: 'stranger' } } } })] : [])
+      ],
+      events: [
+        { type: 'PullRequestEvent', payload: { action: 'opened', number: 3 }, actor: { login: BOT }, created_at: ago(1) },
+        ...(state.strangers ? [{ type: 'PullRequestEvent', payload: { action: 'merged', number: 6 }, actor: { login: ME }, created_at: ago(10) }] : [])
+      ]
     }
   }
   const gh = {
@@ -323,4 +355,39 @@ test('a public repo that fails to load does not stop the public feed', async () 
   await c.run(NOW)
   assert.equal(c.state.feeds.public.activity[0].text, 'opened HobbyHub#3 — Link the agent-desk page')
   assert.equal(c.state.feeds.public.thread.title, 'agent-desk#7 · Example earlier change')
+})
+
+test("someone else's titles stay out of the public feed, which is served", async () => {
+  const log = logLines()
+  const c = liveCollector(liveGh({ strangers: true }), log, [...LIVE_REPOS, 'SebastiaanvanOorschot/HobbyHub'])
+  await c.run(NOW)
+  const { owner, public: pub } = c.state.feeds
+  assert.equal(c.state.lastError, null)
+  assert.notEqual(pub.status.text, 'the desk is starting')
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, c.state.snapshot))
+  assert.doesNotMatch(JSON.stringify(pub), /webserver|A stranger title/)
+  const hobbyHub = (f) => f.map.groups[0].repos.find((r) => r.name === 'HobbyHub').tasks.map((t) => t.text)
+  // the stranger's issue is generic; the bot's own title is still shown
+  assert.deepEqual(hobbyHub(pub), ['an issue from someone else', 'Link the agent-desk page'])
+  assert.deepEqual(hobbyHub(owner), ['Fix webserver#901', 'Link the agent-desk page'])
+  // the stranger's pull request that Sebastiaan merged: the line and the story
+  assert.equal(pub.activity.find((a) => a.text.startsWith('merged HobbyHub#6')).text, 'merged HobbyHub#6 — a pull request from someone else')
+  assert.equal(owner.activity.find((a) => a.text.startsWith('merged HobbyHub#6')).text, 'merged HobbyHub#6 — A stranger title')
+  assert.equal(pub.thread.title, 'HobbyHub#6 · a pull request from someone else')
+  assert.equal(owner.thread.title, 'HobbyHub#6 · A stranger title')
+  assert.deepEqual(log.lines, [])
+})
+
+test('a private repo the settings name but that is not watched still counts as private', async () => {
+  // Only the public repos are watched; the gate's repo and the one with its
+  // own default branch are known from the settings alone.
+  const c = liveCollector(liveGh(), logLines(), ['vanoorschot-dev/agent-desk', 'SebastiaanvanOorschot/HobbyHub'])
+  await c.run(NOW)
+  const pub = c.state.feeds.public
+  assert.equal(c.state.lastError, null)
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, c.state.snapshot))
+  assert.doesNotMatch(JSON.stringify(pub), /assistant#|webserver/)
+  assert.equal(pub.thread.title, 'agent-desk#7 · Example earlier change')
+  assert.ok(pub.activity.some((a) => a.text === 'pushed 1 commit to agent-desk'))
+  assert.throws(() => assertNoPrivateNames({ text: 'see webserver#911' }, c.state.snapshot), /private repo/)
 })

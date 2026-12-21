@@ -68,13 +68,26 @@ test('events become lines, hidden for private repos', () => {
 
 test('a pull request line shows the current title; the payload title only to the owner', () => {
   const ev = (payload) => ({ type: 'PullRequestEvent', payload, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(5) })
-  const prs = new Map([[4, { title: 'Example title' }]])
+  const prs = new Map([[4, { title: 'Example title', author: 'vanoorschot-assistant' }]])
   const renamed = describeEvent(ev({ action: 'opened', pull_request: { number: 4, title: 'Example title (assistant#901)' } }), pub, cfg, new Set(), prs)
   assert.equal(renamed.publicText, 'opened HobbyHub#4 — Example title')
   assert.equal(renamed.text, 'opened HobbyHub#4 — Example title')
   const unknown = describeEvent(ev({ action: 'opened', pull_request: { number: 5, title: 'Only in the payload' } }), pub, cfg, new Set(), prs)
   assert.equal(unknown.text, 'opened HobbyHub#5 — Only in the payload')
   assert.equal(unknown.publicText, 'opened HobbyHub#5')
+})
+
+test("someone else's title is never in a public line, also when Sebastiaan merged it", () => {
+  const ev = (payload, login) => ({ type: payload.issue ? 'IssuesEvent' : 'PullRequestEvent', payload, actor: { login }, created_at: ago(5) })
+  const prs = new Map([[4, { title: 'A stranger title', author: 'stranger', mergedAt: ago(5) }]])
+  const merged = describeEvent(ev({ action: 'merged', number: 4 }, 'SebastiaanvanOorschot'), pub, cfg, new Set(), prs)
+  assert.equal(merged.text, 'merged HobbyHub#4 — A stranger title')
+  assert.equal(merged.publicText, 'merged HobbyHub#4 — a pull request from someone else')
+  assert.equal(merged.role, 'me')
+  // an issue the builder opened: not the bot's or Sebastiaan's words either
+  const opened = describeEvent(ev({ action: 'opened', issue: { number: 8 } }, 'github-actions[bot]'), pub, cfg, new Set(), new Map(), new Map([[8, 'A workflow title']]))
+  assert.equal(opened.text, 'created HobbyHub#8 — A workflow title')
+  assert.equal(opened.publicText, 'created HobbyHub#8 — an issue from someone else')
 })
 
 test('an opened issue shows the current title; the payload title only to the owner', () => {
@@ -193,7 +206,12 @@ test('reads a private repo: tasks, merged work, PA commits, the runner', async (
   const r = await readRepo(gh, 'vanoorschot-dev/link-pilot', cfg, NOW)
   assert.equal(r.repo.private, true)
   assert.equal(r.activity[0].role, 'pa')
-  assert.deepEqual(r.openTasks.map((t) => [t.kind, t.number]), [['pr', 907], ['pr', 909], ['issue', 905], ['pr', 906]])
+  assert.deepEqual(r.openTasks.map((t) => [t.kind, t.number, t.author, t.fromTeam]), [
+    ['pr', 907, 'SebastiaanvanOorschot', true],
+    ['pr', 909, 'vanoorschot-assistant', true],
+    ['issue', 905, 'vanoorschot-assistant', true],
+    ['pr', 906, 'SebastiaanvanOorschot', true]
+  ])
   const conv = (n) => r.conversations.find((c) => c.number === n)
   assert.deepEqual(r.conversations.map((c) => [c.kind, c.number, c.labelled]), [['issue', 905, true], ['pr', 909, false], ['pr', 907, false], ['pr', 906, false]])
   assert.deepEqual(conv(905), {
@@ -642,4 +660,16 @@ test('a merged pull request becomes a short conversation', async () => {
   assert.equal(t.messages[3].text, 'Approves.')
   assert.ok(t.messages[2].text.length <= 160)
   assert.equal(t.messages.at(-1).generic, 'Merges. Nothing ships without this step.')
+})
+
+test("the story of someone else's pull request from the bot's fork says whose words are whose", async () => {
+  const gh = fakeGh([
+    ['/repos/SebastiaanvanOorschot/HobbyHub/pulls/6/reviews', []],
+    ['/repos/SebastiaanvanOorschot/HobbyHub/issues/6/comments', [{ body: 'Thanks', created_at: ago(20), user: { login: 'SebastiaanvanOorschot' } }]]
+  ])
+  const pr = { number: 6, title: 'A stranger title', html_url: 'u6', created_at: ago(30), merged_at: ago(10), user: { login: 'stranger' }, head: { sha: 's6', repo: { owner: { login: BOT } } }, merged_by: { login: 'SebastiaanvanOorschot' } }
+  const t = await readThread(gh, pub, pr, cfg, new Set())
+  assert.equal(t.author, 'stranger')
+  assert.equal(t.fromTeam, false)
+  assert.deepEqual(t.messages.map((m) => [m.role, m.fromTeam]), [['assistant', false], ['me', true], ['me', true]])
 })

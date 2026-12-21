@@ -1,9 +1,11 @@
 // Builds the two feeds the page reads (format: HobbyHub docs/agent-desk-feed.md).
-// Everything private goes through `priv()`, and the public feed is checked at
-// the end for any private repo name. If one slipped through, the previous
-// safe feed (or, right after a start, the starting feed) is served rather
-// than a leak.
+// Everything private goes through `priv()`. The public feed shows only the
+// bot's and Sebastiaan's own titles, and leaves out any single item that
+// would still name a private repo. It is checked at the end for any private
+// repo name. If one slipped through, the previous safe feed (or, right after
+// a start, the starting feed) is served rather than a leak.
 
+import { FROM_OTHERS } from './github.js'
 import { isOk } from './healthchecks.js'
 import { AGENT_ROLE_COUNT, FLOW, SUBAGENT_ROLES } from './roles.js'
 import { countsAsWaiting, nextSteps } from './waiting.js'
@@ -142,16 +144,27 @@ function describeAgentEvent(e, where) {
 
 const NO_AGENTS = { roles: {}, lastRunResult: null, recent: [], limits: null }
 
-export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS, timeZone = 'UTC', now = Date.now() }) {
+// `onLeftOut(key)` hears of each public item left out because it would still
+// name a private repo, so the collector can log it.
+export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS, timeZone = 'UTC', now = Date.now(), onLeftOut = () => {} }) {
   const owner = viewer === 'owner'
   const priv = (real, hidden, isPrivate = true) => (owner || !isPrivate ? real : hidden)
   const repos = snapshot?.repos ?? []
-  // A repo we don't know as public counts as private: the safe side.
-  const knownPublic = new Set(repos.filter((r) => !r.repo.private).flatMap((r) => [r.repo.name, r.repo.fullName]))
-  const repoLabel = (name) => (owner || knownPublic.has(name) ? name.split('/').pop() : null)
   // A public repo's own text (a title, a branch) may name a private repo,
   // or a repo that hasn't loaded yet: then it is private too.
   const namesPrivate = (text) => namesPrivateRepo(text, snapshot)
+  // A public repo whose own name names a private one is shown as private.
+  const hidden = (repo) => repo.private || namesPrivate(repo.name)
+  // A repo we don't know as public counts as private: the safe side.
+  const knownPublic = new Set(repos.filter((r) => !hidden(r.repo)).flatMap((r) => [r.repo.name, r.repo.fullName]))
+  const repoLabel = (name) => (owner || knownPublic.has(name) ? name.split('/').pop() : null)
+  // The public feed leaves out an item that would still name a private repo,
+  // rather than stop the whole feed.
+  const shown = (key, publicItem) => {
+    if (owner || !namesPrivate(JSON.stringify(publicItem))) return true
+    onLeftOut(key)
+    return false
+  }
 
   // --- Sebastiaan's next steps -------------------------------------------------
   const { lines: waitingLines, queued, fixing: fixingLines } = nextSteps(repos, snapshot?.board)
@@ -191,7 +204,7 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   if (working) {
     statusText =
       assistantTask && assistantActive
-        ? priv(`working on ${assistantTask.repo.name}#${assistantTask.number}`, 'working on 1 task', assistantTask.repo.private)
+        ? priv(`working on ${assistantTask.repo.name}#${assistantTask.number}`, 'working on 1 task', hidden(assistantTask.repo))
         : `${working} agent${working === 1 ? '' : 's'} working`
   }
 
@@ -199,8 +212,10 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   const activity = repos
     .flatMap((r) => r.activity)
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+    .map((e) => ({ key: `activity ${e.repo}@${e.at}`, line: { at: e.at, role: e.role, who: e.who, text: priv(e.text, namesPrivate(e.publicText) ? e.publicPlain : e.publicText) } }))
+    .filter(({ key, line }) => shown(key, line))
     .slice(0, 10)
-    .map((e) => ({ at: e.at, role: e.role, who: e.who, text: priv(e.text, namesPrivate(e.publicText) ? e.publicPlain : e.publicText) }))
+    .map(({ line }) => line)
 
   // --- the map -------------------------------------------------------------
   const agentFor = (r) => {
@@ -209,11 +224,18 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     if (r.builder && !last) return 'builder'
     return last?.role ?? (r.repo.private ? 'assistant' : 'pa')
   }
+  // The whole title is checked: a cut one may hold half a private name.
+  const taskText = (t, repo) => {
+    if (owner) return cut(t.title ?? '', 24)
+    if (hidden(repo)) return 'private task'
+    if (!t.fromTeam) return FROM_OTHERS[t.kind]
+    return namesPrivate(t.title) ? 'private task' : cut(t.title ?? '', 24)
+  }
   const repoNode = (r) => ({
-    name: priv(r.repo.name, 'private repo', r.repo.private),
+    name: priv(r.repo.name, 'private repo', hidden(r.repo)),
     agent: agentFor(r),
     tasks: r.openTasks.slice(0, 2).map((t) => ({
-      text: priv(cut(t.title ?? '', 24), 'private task', r.repo.private || namesPrivate(t.title)),
+      text: taskText(t, r.repo),
       status: t.draft ? 'draft' : t.kind === 'pr' ? 'in review' : 'open',
       state: t.by?.toLowerCase() === 'vanoorschot-assistant' && assistantActive ? 'working' : 'idle'
     }))
@@ -249,19 +271,22 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   // it put everything under one repo.
 
   // --- one finished task ------------------------------------------------------
+  // Someone else's title and words stay out of the public feed, also in a
+  // pull request Sebastiaan merged.
+  const story = (t) => ({
+    title: priv(`${t.repo.name}#${t.number} · ${owner || t.fromTeam ? cut(t.title, 40) : FROM_OTHERS.pr}`, 'task in a private repo · content hidden', hidden(t.repo)),
+    url: owner || !hidden(t.repo) ? t.url : null,
+    messages: t.messages.map((m) => ({
+      at: m.at,
+      role: m.role,
+      who: { me: 'Sebastiaan', pa: 'PA', assistant: 'assistant', reviewer: 'reviewer', builder: 'builder' }[m.role],
+      text: priv(m.text, m.generic, hidden(t.repo) || !m.fromTeam)
+    }))
+  })
   const t = snapshot?.thread
-  const thread = t
-    ? {
-        title: priv(`${t.repo.name}#${t.number} · ${cut(t.title, 40)}`, 'task in a private repo · content hidden', t.repo.private),
-        url: owner || !t.repo.private ? t.url : null,
-        messages: t.messages.map((m) => ({
-          at: m.at,
-          role: m.role,
-          who: { me: 'Sebastiaan', pa: 'PA', assistant: 'assistant', reviewer: 'reviewer', builder: 'builder' }[m.role],
-          text: priv(m.text, m.generic, t.repo.private)
-        }))
-      }
-    : { title: 'no finished task yet this week', url: null, messages: [] }
+  const told = t && story(t)
+  // A public repo's story is checked whole and uncut, as the collector does.
+  const thread = told && shown(`story ${t.repo.fullName}#${t.number}`, hidden(t.repo) ? told : t) ? told : { title: 'no finished task yet this week', url: null, messages: [] }
 
   // --- server ---------------------------------------------------------------------
   const checks = health ?? []
@@ -319,12 +344,19 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   }
 }
 
-// The full names of the repos the public feed may not name: the private
-// ones, and every watched repo that hasn't loaded yet (`snapshot.unloaded`):
+// Every repo the desk knows from its settings: the watched ones, and those
+// named in GATE_REPOS and DEFAULT_BRANCHES.
+export const knownRepos = (config) => [...config.repos, ...config.gateRepos, ...Object.keys(config.defaultBranches)]
+
+// The full names (lower case) of the repos the public feed may not name: the
+// loaded private ones, and every known repo (`snapshot.known`) that isn't
+// loaded and public, such as one that hasn't loaded yet or isn't watched:
 // its privacy is unknown, so it counts as private, the safe side.
 function privateNames(snapshot) {
-  const loaded = (snapshot?.repos ?? []).filter((r) => r.repo.private).map((r) => r.repo.fullName)
-  return [...loaded, ...(snapshot?.unloaded ?? [])]
+  const repos = snapshot?.repos ?? []
+  const loadedPublic = new Set(repos.filter((r) => !r.repo.private).map((r) => r.repo.fullName.toLowerCase()))
+  const all = [...repos.map((r) => r.repo.fullName), ...(snapshot?.known ?? [])].map((n) => n.toLowerCase())
+  return [...new Set(all)].filter((n) => !loadedPublic.has(n))
 }
 
 // Does this text name one of the snapshot's private repos?
