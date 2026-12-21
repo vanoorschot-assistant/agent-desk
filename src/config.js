@@ -9,6 +9,17 @@ function list(value) {
     .filter(Boolean)
 }
 
+// Refuses to start with a time zone Node doesn't know, rather than failing
+// on every feed later.
+function timeZone(value) {
+  try {
+    new Intl.DateTimeFormat('en-GB', { timeZone: value })
+  } catch {
+    throw new Error(`TIME_ZONE ${value} is not a known time zone`)
+  }
+  return value
+}
+
 export function loadConfig(env = process.env) {
   const repos = list(env.REPOS)
   return {
@@ -16,6 +27,8 @@ export function loadConfig(env = process.env) {
     dataDir: env.DATA_DIR ?? '/data',
     // A safety net: the GitHub webhook brings changes the moment they happen.
     pollSeconds: Number(env.POLL_SECONDS ?? 600),
+    // Clock times in feed texts ("your comment on assistant#52 (01:07)").
+    timeZone: timeZone(env.TIME_ZONE ?? 'Europe/Amsterdam'),
 
     // Repos to watch, as owner/name. Whether a repo is private comes from
     // GitHub itself, so a repo made public later shows up by name on its own.

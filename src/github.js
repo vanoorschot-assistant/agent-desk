@@ -123,6 +123,100 @@ export function describeEvent(ev, repo, config, paShas, prs = new Map()) {
   return { at: ev.created_at, role, who: WHO[role], repo: repo.fullName, private: repo.private, ...line }
 }
 
+// Comments are read this far back: far enough for a hand-off, and the day
+// boundary keeps the URL (and so its ETag) the same all day.
+const COMMENT_DAYS = 30
+// Compare links are only believed for the org's own repos: anyone can
+// comment on a public repo, and the bot may quote what others wrote.
+const COMPARE_OWNER = 'vanoorschot-dev'
+const ANY_COMPARE_LINK = /https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/compare\//
+// https://github.com/<owner>/<repo>/compare/<base>...<head owner>:[<repo>:]<branch>
+const COMPARE_LINK = /https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/compare\/[A-Za-z0-9_./-]+?\.\.\.([A-Za-z0-9_.-]+):(?:[A-Za-z0-9_.-]+:)?([A-Za-z0-9_./-]+)/
+// GitHub's closing keywords, with "#12", "owner/name#12" or an issue URL.
+const CLOSES = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/issues\/|(?:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+))?#)(\d+)/gi
+
+// "owner/name#12", lower case: how issues and pull requests are matched
+// across repos.
+export const itemKey = (fullName, number) => `${fullName.toLowerCase()}#${number}`
+
+// The compare link in a bot comment, if it starts with the org's address and
+// points to this repo. A branch name can't end in a dot, so a full stop after
+// the link is not part of it.
+export function compareLinkIn(body, repo) {
+  const m = String(body ?? '').match(COMPARE_LINK)
+  if (!m) return null
+  const [, owner, name, headOwner, rawBranch] = m
+  const sameRepo = owner.toLowerCase() === repo.owner.toLowerCase() && name.toLowerCase() === repo.name.toLowerCase()
+  if (owner.toLowerCase() !== COMPARE_OWNER || !sameRepo) return null
+  return { url: m[0].replace(/\.+$/, ''), head: `${headOwner.toLowerCase()}:${rawBranch.replace(/\.+$/, '')}` }
+}
+
+// "owner:branch" of a pull request's head, the owner in lower case, as
+// compareLinkIn gives it.
+function headOf(pr) {
+  const [headOwner, ...branch] = String(pr?.head?.label ?? '').split(':')
+  return branch.length ? `${headOwner.toLowerCase()}:${branch.join(':')}` : null
+}
+
+// The issues a pull request body says it closes, as item keys.
+export function closedBy(body, repo) {
+  return [...String(body ?? '').matchAll(CLOSES)].map(([, urlOwner, urlName, refOwner, refName, number]) => {
+    const owner = urlOwner ?? refOwner
+    return itemKey(owner ? `${owner}/${urlName ?? refName}` : repo.fullName, number)
+  })
+}
+
+// What one open issue or pull request's conversation says: when the label
+// was last set, the bot's newest comment and its compare link, and when
+// Sebastiaan last answered (a comment, or a review on a pull request).
+async function readConversation(gh, base, owner, item, repo, config, now) {
+  const since = `${new Date(now - COMMENT_DAYS * DAY).toISOString().slice(0, 10)}T00:00:00Z`
+  const [events, comments, reviews] = await Promise.all([
+    item.labelled ? gh.get(`${base}/issues/${item.number}/events?per_page=100`, owner) : [],
+    gh.get(`${base}/issues/${item.number}/comments?since=${encodeURIComponent(since)}&per_page=100`, owner),
+    item.kind === 'pr' ? gh.get(`${base}/pulls/${item.number}/reviews?per_page=100`, owner) : []
+  ])
+  const is = (login, who) => String(login ?? '').toLowerCase() === who.toLowerCase()
+  const labelAt = events.filter((e) => e.event === 'labeled' && e.label?.name === config.waitingLabel).map((e) => e.created_at).sort().at(-1) ?? null
+  const byBot = comments.filter((c) => is(c.user?.login, config.assistantLogin))
+  const withCompare = byBot.filter((c) => ANY_COMPARE_LINK.test(c.body ?? '')).at(-1)
+  const answers = [
+    ...comments.filter((c) => is(c.user?.login, config.ownerLogin)).map((c) => c.created_at),
+    ...reviews.filter((r) => is(r.user?.login, config.ownerLogin)).map((r) => r.submitted_at)
+  ].filter(Boolean)
+  return {
+    ...item,
+    labelAt,
+    botCommentUrl: byBot.at(-1)?.html_url ?? null,
+    compare: withCompare ? compareLinkIn(withCompare.body, repo) : null,
+    ownerAnsweredAt: answers.sort().at(-1) ?? null
+  }
+}
+
+// The open items that may wait on Sebastiaan: every open issue or pull
+// request with the label, and every open pull request (it may close a
+// labelled issue, here or in another repo).
+async function readConversations(gh, base, owner, repo, openPulls, config, now) {
+  const labelled = await gh.get(`${base}/issues?state=open&labels=${encodeURIComponent(config.waitingLabel)}&per_page=100`, owner)
+  const pullByNumber = new Map(openPulls.map((pr) => [pr.number, pr]))
+  const fromPull = (pr) => ({ head: headOf(pr), closes: closedBy(pr?.body, repo) })
+  // The issues list has pull requests too; their head and body come from the
+  // pull-request list.
+  const labelledItem = (i) => {
+    const base = { number: i.number, title: i.title, url: i.html_url, createdAt: i.created_at, labelled: true }
+    if (!i.pull_request) return { kind: 'issue', ...base, draft: false, head: null, closes: [] }
+    const pr = pullByNumber.get(i.number)
+    return { kind: 'pr', ...base, draft: Boolean(pr?.draft ?? i.draft), ...fromPull(pr) }
+  }
+  const items = [
+    ...labelled.map(labelledItem),
+    ...openPulls
+      .filter((pr) => !labelled.some((i) => i.number === pr.number))
+      .map((pr) => ({ kind: 'pr', number: pr.number, title: pr.title, url: pr.html_url, createdAt: pr.created_at, labelled: false, draft: Boolean(pr.draft), ...fromPull(pr) }))
+  ]
+  return Promise.all(items.map((item) => readConversation(gh, base, owner, item, repo, config, now)))
+}
+
 // Everything about one repo the feed needs.
 export async function readRepo(gh, fullName, config, now = Date.now()) {
   const [owner, name] = fullName.split('/')
@@ -166,16 +260,15 @@ export async function readRepo(gh, fullName, config, now = Date.now()) {
   const activity = events.map((ev) => describeEvent(ev, repo, config, paShas, prs)).filter(Boolean)
 
   const realIssues = issues.filter((i) => !i.pull_request)
-  const hasLabel = (item) => (item.labels ?? []).some((l) => (l.name ?? l) === config.waitingLabel)
+  const openPulls = pulls.filter((pr) => pr.state === 'open')
 
   const openTasks = [
-    ...pulls
-      .filter((pr) => pr.state === 'open')
-      .map((pr) => ({ kind: 'pr', number: pr.number, title: pr.title, url: pr.html_url, by: authorRole(prs.get(pr.number), pr.user?.login, config, paShas) === 'assistant' ? config.assistantLogin : pr.user?.login, updatedAt: pr.updated_at, waiting: hasLabel(pr) || !pr.draft, draft: Boolean(pr.draft) })),
+    ...openPulls.map((pr) => ({ kind: 'pr', number: pr.number, title: pr.title, url: pr.html_url, by: authorRole(prs.get(pr.number), pr.user?.login, config, paShas) === 'assistant' ? config.assistantLogin : pr.user?.login, updatedAt: pr.updated_at, draft: Boolean(pr.draft) })),
     ...realIssues
       .filter((i) => i.state === 'open')
-      .map((i) => ({ kind: 'issue', number: i.number, title: i.title, url: i.html_url, by: i.user?.login, updatedAt: i.updated_at, waiting: hasLabel(i), draft: false }))
+      .map((i) => ({ kind: 'issue', number: i.number, title: i.title, url: i.html_url, by: i.user?.login, updatedAt: i.updated_at, draft: false }))
   ].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+  const conversations = await readConversations(gh, base, owner, repo, openPulls, config, now)
 
   const mergedPrs = pulls.filter((pr) => pr.merged_at && Date.parse(pr.merged_at) >= now - 7 * DAY)
   const closedIssues = realIssues.filter((i) => i.state === 'closed' && Date.parse(i.closed_at) >= now - 7 * DAY)
@@ -185,6 +278,7 @@ export async function readRepo(gh, fullName, config, now = Date.now()) {
     repo,
     activity,
     openTasks,
+    conversations,
     mergedPrs7d: mergedPrs.length,
     closedIssues7d: closedIssues.length,
     latestMerged: mergedPrs.sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at))[0] ?? null,

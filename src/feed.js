@@ -4,6 +4,8 @@
 // served rather than a leak.
 
 import { isOk } from './healthchecks.js'
+import { AGENT_ROLE_COUNT, FLOW, SUBAGENT_ROLES } from './roles.js'
+import { whatWaits } from './waiting.js'
 
 export function since(iso, now) {
   if (!iso) return ''
@@ -15,6 +17,50 @@ export function since(iso, now) {
 }
 
 const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
+
+// "01:07" in Sebastiaan's time zone.
+export function clock(iso, timeZone) {
+  return new Date(iso).toLocaleTimeString('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false })
+}
+
+const NO_NEWS = 'No news since the desk restarted'
+const WAITING_SHOWN = 5
+
+// The status line of a role from the agent events.
+function roleStatus(role, busyText, now) {
+  if (role.state === 'working') return busyText
+  if (role.state === 'stale') return `No sign of life for ${since(role.lastSignOfLifeAt, now)}`
+  return role.since ? `idle ${since(role.since, now)}` : NO_NEWS
+}
+
+// The Secretary's tile: at work, queued (Sebastiaan answered, the next
+// doorbell run picks it up), no sign of life, the last run failed, or idle.
+function secretaryTile(assistant, { lastRunResult, queued, queuedText }, now) {
+  if (assistant.state === 'working') return { state: 'working', since: assistant.since, status: 'working' }
+  if (queued.length) return { state: 'queued', since: queued[0].at, status: queuedText }
+  if (lastRunResult === 'failed' && assistant.state === 'idle') return { state: 'idle', since: assistant.since, status: 'Last run failed' }
+  return { state: assistant.state, since: assistant.since, status: roleStatus(assistant, 'working', now) }
+}
+
+const WAITING_TEXTS = {
+  'open-pr': { verb: 'Open the pull request for', meta: 'the branch is ready, no pull request yet', action: 'Open PR' },
+  review: { verb: 'Review and merge', meta: 'pull request ready', action: 'Review PR' },
+  answer: { verb: 'Answer', meta: 'the agents need your answer', action: 'Answer' }
+}
+
+// One line of "waiting on you" (owner only).
+function waitingItem(line) {
+  const texts = WAITING_TEXTS[line.action]
+  const { item } = line
+  const url = { 'open-pr': item.compare?.url, review: item.url, answer: item.botCommentUrl ?? item.url }[line.action]
+  return {
+    title: `${texts.verb} ${item.repo.name}#${item.number} — ${item.title}`,
+    meta: line.closes ? `${texts.meta} · closes ${line.closes.repo.name}#${line.closes.number}` : texts.meta,
+    at: line.at,
+    url,
+    action: texts.action
+  }
+}
 
 // Public names for Healthchecks checks; first match wins.
 const HEALTH_NAMES = [
@@ -46,17 +92,17 @@ function describeAgentEvent(e, where) {
     session_end: ['assistant', 'ended a session'],
     stop: ['assistant', 'finished a turn'],
     doorbell_rang: ['doorbell', 'rang: work on GitHub'],
-    doorbell_done: ['doorbell', 'session finished']
+    doorbell_done: ['doorbell', e.data?.result === 'failed' ? 'run failed' : 'run finished']
   }
-  if (e.kind === 'subagent_start') return { who: e.agentType, text: `${e.agentType === 'reviewer' ? 'started reviewing' : 'started working'}${inRepo}` }
+  if (e.kind === 'subagent_start') return { who: e.agentType, text: `${SUBAGENT_ROLES.find((r) => r.id === e.agentType).started}${inRepo}` }
   if (e.kind === 'subagent_stop') return { who: e.agentType, text: `finished${inRepo}` }
   const [who, text] = lines[e.kind]
   return { who, text }
 }
 
-const NO_AGENTS = { roles: {}, recent: [], limits: null }
+const NO_AGENTS = { roles: {}, lastRunResult: null, recent: [], limits: null }
 
-export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS, now = Date.now() }) {
+export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS, timeZone = 'UTC', now = Date.now() }) {
   const owner = viewer === 'owner'
   const priv = (real, hidden, isPrivate = true) => (owner || !isPrivate ? real : hidden)
   const repos = snapshot?.repos ?? []
@@ -64,33 +110,32 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   const knownPublic = new Set(repos.filter((r) => !r.repo.private).flatMap((r) => [r.repo.name, r.repo.fullName]))
   const repoLabel = (name) => (owner || knownPublic.has(name) ? name.split('/').pop() : null)
 
+  // --- what waits on Sebastiaan ---------------------------------------------
+  const { lines: waitingLines, queued } = whatWaits(repos)
+  const queuedRefs = queued.map((q) => `${q.repo.name}#${q.number} (${clock(q.at, timeZone)})`)
+  const queuedText = priv(
+    `queued: your ${queued.length === 1 ? 'comment' : 'comments'} on ${queuedRefs.join(', ')}, starts at the next doorbell run`,
+    `queued: ${queued.length === 1 ? 'an answer' : `${queued.length} answers`} from Sebastiaan, starts at the next doorbell run`
+  )
+
   // --- who is doing what -------------------------------------------------
-  // Assistant, worker and reviewer come from the agent events (start → stop).
-  const role = (id) => agents.roles[id] ?? { state: 'idle', since: null }
+  // The Secretary and its subagents come from the agent events.
+  const role = (id) => agents.roles[id] ?? { state: 'idle', since: null, lastSignOfLifeAt: null }
   const assistant = role('assistant')
-  const worker = role('worker')
-  const reviewer = role('reviewer')
   const assistantActive = assistant.state === 'working'
-  const reviewerActive = reviewer.state === 'working'
+  const reviewerActive = role('reviewer').state === 'working'
   const builders = repos.map((r) => r.builder).filter(Boolean)
   const builderRunning = builders.some((b) => b.running)
   const builderLast = builders.map((b) => b.lastRunAt).filter(Boolean).sort().at(-1) ?? null
   const paLast = repos.map((r) => r.paLastAt).filter(Boolean).sort().at(-1) ?? null
 
   const allTasks = repos.flatMap((r) => r.openTasks.map((t) => ({ ...t, repo: r.repo })))
-  const waitingTasks = allTasks.filter((t) => t.waiting)
   const assistantTask = allTasks.find((t) => t.by?.toLowerCase() === 'vanoorschot-assistant')
 
-  const working = [assistantActive, reviewerActive, worker.state === 'working', builderRunning].filter(Boolean).length
+  const subagentsWorking = SUBAGENT_ROLES.filter((r) => role(r.id).state === 'working').length
+  const working = [assistantActive, builderRunning].filter(Boolean).length + subagentsWorking
   const idleFor = (iso) => (iso ? `idle ${since(iso, now)}` : 'idle')
-  // Before the first event after a restart, the exporter's last activity
-  // still says how long a role has been idle.
-  const eventStatus = (r, busy, lastActivityAt) => {
-    if (r.state === 'working') return busy
-    if (r.state === 'stale') return 'stale?'
-    return idleFor(r.since ?? lastActivityAt)
-  }
-  const waitingSince = waitingTasks.map((t) => t.updatedAt).filter(Boolean).sort().at(-1) ?? null
+  const waitingSince = waitingLines.map((l) => l.at).sort().at(-1) ?? null
 
   let statusText = 'idle'
   if (working) {
@@ -124,16 +169,22 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     }))
   })
 
+  const subagentTiles = (side) =>
+    SUBAGENT_ROLES.filter((r) => r.side === side).map((r) => {
+      const s = role(r.id)
+      return { id: r.id, name: r.name, note: 'subagent', side, state: s.state, since: s.since, status: roleStatus(s, r.busy, now) }
+    })
   const map = {
-    pillar: { roles: 4, sessions: usage?.sessions24h ?? 0, working },
+    pillar: { roles: AGENT_ROLE_COUNT, sessions: usage?.sessions24h ?? 0, working },
     agents: [
       { id: 'pa', name: 'PA', note: 'Claude app', side: 'left', state: 'idle', since: paLast, status: idleFor(paLast), star: true },
-      { id: 'reviewer', name: 'Reviewer', note: 'subagent', side: 'left', state: reviewer.state, since: reviewer.since, status: eventStatus(reviewer, 'reviewing', usage?.reviewer?.lastActivityAt) },
-      { id: 'me', name: 'Sebastiaan', side: 'left', state: 'waiting', since: waitingSince, status: `${waitingTasks.length} waiting` },
-      { id: 'assistant', name: 'Assistant', note: 'agent VM', side: 'right', state: assistant.state, since: assistant.since, status: eventStatus(assistant, 'working', usage?.assistant?.lastActivityAt), star: true },
+      ...subagentTiles('left'),
+      { id: 'me', name: 'Sebastiaan', side: 'left', state: 'waiting', since: waitingSince, status: `${waitingLines.length} waiting` },
+      { id: 'assistant', name: 'Assistant', note: 'agent VM', side: 'right', ...secretaryTile(assistant, { lastRunResult: agents.lastRunResult, queued, queuedText }, now), star: true },
       { id: 'builder', name: 'Builder', note: 'CI runner', side: 'right', state: builderRunning ? 'working' : 'idle', since: builderLast, status: builderRunning ? 'testing' : idleFor(builderLast) },
-      { id: 'worker', name: 'Worker', note: 'subagent', side: 'right', state: worker.state, since: worker.since, status: eventStatus(worker, 'working', null) }
+      ...subagentTiles('right')
     ],
+    flow: FLOW,
     groups: [
       { side: 'left', label: 'PUBLIC REPOS', repos: repos.filter((r) => !r.repo.private).map(repoNode) },
       { side: 'right', label: 'PRIVATE REPOS', repos: repos.filter((r) => r.repo.private).map(repoNode) }
@@ -144,16 +195,8 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   // --- usage -----------------------------------------------------------------
   const days = (usage?.days ?? []).slice(-14).map(({ date, tokens }) => ({ date, tokens }))
   const tokens14 = days.reduce((n, d) => n + d.tokens, 0)
-  const byRepo = new Map()
-  for (const x of usage?.repos ?? []) {
-    const name = repoLabel(x.repo) ?? 'private repos'
-    byRepo.set(name, (byRepo.get(name) ?? 0) + x.tokens)
-  }
-  const repoTotal = [...byRepo.values()].reduce((a, b) => a + b, 0) || 1
-  const split = [...byRepo.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 5)
-    .map(([name, t]) => ({ name, pct: Math.round((100 * t) / repoTotal) }))
+  // Usage by repo is left out until the exporter can tell repos apart
+  // (vanoorschot-dev/assistant#40): it put everything under one repo.
 
   // --- one finished task ------------------------------------------------------
   const t = snapshot?.thread
@@ -180,15 +223,8 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     text: owner ? `${c.status} · last ping ${since(c.lastPing, now) || 'never'}${c.lastPing ? ' ago' : ''}` : isOk(c.status) ? 'running' : 'needs attention'
   }))
 
-  const waiting = owner
-    ? waitingTasks.slice(0, 5).map((w) => ({
-        title: `${w.kind === 'pr' ? 'Review' : 'Answer'} ${w.repo.name}#${w.number} — ${w.title}`,
-        meta: w.kind === 'pr' ? 'pull request waiting for you' : `labelled ${'needs-sebastiaan'}`,
-        at: w.updatedAt,
-        url: w.url,
-        action: w.kind === 'pr' ? 'Review PR' : 'Answer'
-      }))
-    : []
+  const waiting = owner ? waitingLines.slice(0, WAITING_SHOWN).map(waitingItem) : []
+  const waitingNotShown = owner ? Math.max(0, waitingLines.length - WAITING_SHOWN) : 0
 
   // --- agent events and plan limits --------------------------------------------
   const recent = agents.recent.map((e) => ({ at: e.at, ...describeAgentEvent(e, e.repo ? (repoLabel(e.repo) ?? 'a private repo') : null) }))
@@ -207,15 +243,24 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     stats: {
       tasksDone7d: repos.reduce((n, r) => n + r.mergedPrs7d + r.closedIssues7d, 0),
       prsMerged7d: repos.reduce((n, r) => n + r.mergedPrs7d, 0),
-      waiting: waitingTasks.length,
-      roles: 4,
+      waiting: waitingLines.length,
+      roles: AGENT_ROLE_COUNT,
       uptime30d: uptimes.length ? Math.min(...uptimes) : null
     },
     waiting,
+    waitingNotShown,
     map,
     activity,
     recent,
-    usage: { days, sessions: (usage?.days ?? []).slice(-14).reduce((n, d) => n + d.sessions, 0), tokens: tokens14, splitLabel: 'by repo', split, limits },
+    usage: {
+      days,
+      sessions: (usage?.days ?? []).slice(-14).reduce((n, d) => n + d.sessions, 0),
+      tokens: tokens14,
+      tokensScope: 'sessions on the agent VM only',
+      splitLabel: 'by repo: not known yet',
+      split: [],
+      limits
+    },
     thread,
     health: healthTiles
   }

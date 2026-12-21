@@ -48,6 +48,7 @@ export function repoResult({ fullName, private: isPrivate, ...over }) {
     repo: { fullName, owner, name, private: isPrivate },
     activity: [],
     openTasks: [],
+    conversations: [],
     mergedPrs7d: 0,
     closedIssues7d: 0,
     latestMerged: null,
@@ -74,6 +75,26 @@ export function usageReport(over = {}) {
     sessions24h: 3,
     assistant: { active: true, lastActivityAt: ago(1) },
     reviewer: { active: false, lastActivityAt: ago(30) },
+    ...over
+  }
+}
+
+// One open issue or pull request as readRepo's `conversations` has it.
+export function conversation(over = {}) {
+  return {
+    kind: 'issue',
+    number: 1,
+    title: 'Task',
+    url: `u${over.number ?? 1}`,
+    createdAt: ago(120),
+    draft: false,
+    labelled: false,
+    head: null,
+    closes: [],
+    labelAt: null,
+    botCommentUrl: null,
+    compare: null,
+    ownerAnsweredAt: null,
     ...over
   }
 }

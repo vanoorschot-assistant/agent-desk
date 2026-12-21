@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createGitHub, describeEvent, readRepo, readThread, roleOf } from '../src/github.js'
+import { closedBy, compareLinkIn, createGitHub, describeEvent, readRepo, readThread, roleOf } from '../src/github.js'
 import { NOW, ago, testConfig } from './helpers.js'
 
 const cfg = testConfig({ githubTokens: { 'vanoorschot-dev': 'tok-org' } })
@@ -88,9 +88,25 @@ test('reads a private repo: tasks, merged work, PA commits, the runner', async (
   const gh = fakeGh([
     [`${base}/pulls/7/commits`, [{ commit: { author: { email: 'noreply@anthropic.com' } } }]],
     [`${base}/pulls/6/commits`, () => { throw new Error('nope') }],
+    [`${base}/issues?state=open&labels=needs-sebastiaan`, [
+      { number: 5, title: 'Question', html_url: 'u5', created_at: ago(300), labels: [{ name: 'needs-sebastiaan' }] }
+    ]],
+    [`${base}/issues/5/events`, [
+      { event: 'labeled', label: { name: 'needs-sebastiaan' }, created_at: ago(200) },
+      { event: 'labeled', label: { name: 'other' }, created_at: ago(30) },
+      { event: 'labeled', label: { name: 'needs-sebastiaan' }, created_at: ago(40) }
+    ]],
+    [`${base}/issues/5/comments`, [
+      { user: { login: 'vanoorschot-assistant' }, body: 'Ready: https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:fix-it.', html_url: 'c1', created_at: ago(45) },
+      { user: { login: 'SebastiaanvanOorschot' }, body: 'ok', html_url: 'c2', created_at: ago(20) },
+      { user: { login: 'vanoorschot-assistant' }, body: 'Started.', html_url: 'c3', created_at: ago(10) }
+    ]],
+    [`${base}/issues/`, []],
+    [`${base}/pulls/9/reviews`, [{ user: { login: 'SebastiaanvanOorschot' }, submitted_at: ago(15) }, { user: { login: 'vanoorschot-assistant' }, submitted_at: ago(5) }]],
+    [`${base}/pulls/`, () => []],
     [`${base}/events`, [{ type: 'PushEvent', payload: { size: 1, ref: 'refs/heads/a', head: 'pa1' }, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(3) }]],
     [`${base}/pulls`, [
-      { number: 9, state: 'open', title: 'Open one', html_url: 'u9', user: { login: 'vanoorschot-assistant' }, updated_at: ago(2), draft: false, labels: [] },
+      { number: 9, state: 'open', title: 'Open one', html_url: 'u9', user: { login: 'vanoorschot-assistant' }, created_at: ago(50), updated_at: ago(2), draft: false, labels: [], body: 'Closes #5', head: { label: 'Vanoorschot-Assistant:fix-it' } },
       { number: 8, state: 'closed', merged_at: ago(60), title: 'Merged', user: { login: 'SebastiaanvanOorschot' } },
       { number: 7, state: 'open', title: 'PA work', html_url: 'u7', user: { login: 'SebastiaanvanOorschot' }, updated_at: ago(1), draft: true, labels: [], head: { sha: 'q', repo: { owner: { login: 'vanoorschot-dev' } } } },
       { number: 6, state: 'open', title: 'Broken lookup', html_url: 'u6', user: { login: 'SebastiaanvanOorschot' }, updated_at: ago(500), draft: true, labels: [], head: { sha: 'r', repo: { owner: { login: 'vanoorschot-dev' } } } },
@@ -108,7 +124,31 @@ test('reads a private repo: tasks, merged work, PA commits, the runner', async (
   const r = await readRepo(gh, 'vanoorschot-dev/link-pilot', cfg, NOW)
   assert.equal(r.repo.private, true)
   assert.equal(r.activity[0].role, 'pa')
-  assert.deepEqual(r.openTasks.map((t) => [t.kind, t.number, t.waiting]), [['pr', 7, false], ['pr', 9, true], ['issue', 5, true], ['pr', 6, false]])
+  assert.deepEqual(r.openTasks.map((t) => [t.kind, t.number]), [['pr', 7], ['pr', 9], ['issue', 5], ['pr', 6]])
+  const conv = (n) => r.conversations.find((c) => c.number === n)
+  assert.deepEqual(r.conversations.map((c) => [c.kind, c.number, c.labelled]), [['issue', 5, true], ['pr', 9, false], ['pr', 7, false], ['pr', 6, false]])
+  assert.deepEqual(conv(5), {
+    kind: 'issue',
+    number: 5,
+    title: 'Question',
+    url: 'u5',
+    createdAt: ago(300),
+    draft: false,
+    labelled: true,
+    head: null,
+    closes: [],
+    // the newest time this label was set, not another label
+    labelAt: ago(40),
+    botCommentUrl: 'c3',
+    // from the newest bot comment that has one; the full stop is not part of the branch
+    compare: { url: 'https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:fix-it', head: 'vanoorschot-assistant:fix-it' },
+    ownerAnsweredAt: ago(20)
+  })
+  assert.equal(conv(9).head, 'vanoorschot-assistant:fix-it')
+  assert.deepEqual(conv(9).closes, ['vanoorschot-dev/link-pilot#5'])
+  assert.equal(conv(9).ownerAnsweredAt, ago(15))
+  assert.equal(conv(9).labelAt, null)
+  assert.equal(conv(7).draft, true)
   assert.equal(r.prs.get(7).byPa, true)
   assert.equal(r.prs.get(6).byPa, false)
   assert.equal(r.mergedPrs7d, 1)
@@ -116,6 +156,26 @@ test('reads a private repo: tasks, merged work, PA commits, the runner', async (
   assert.equal(r.latestMerged.number, 8)
   assert.equal(r.paLastAt, ago(3))
   assert.deepEqual(r.builder, { running: true, lastRunAt: ago(1) })
+})
+
+test('a compare link counts only from the org and for the same repo', () => {
+  const assistant = { fullName: 'vanoorschot-dev/assistant', owner: 'vanoorschot-dev', name: 'assistant', private: true }
+  const good = 'See https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:desk-words'
+  assert.deepEqual(compareLinkIn(good, assistant), { url: good.slice(4), head: 'vanoorschot-assistant:desk-words' })
+  // a stranger's fork, another repo of the org, plain http, no link at all
+  assert.equal(compareLinkIn('https://github.com/stranger/assistant/compare/master...stranger:assistant:evil', assistant), null)
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/webserver/compare/main...vanoorschot-assistant:webserver:x', assistant), null)
+  assert.equal(compareLinkIn('http://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:x', assistant), null)
+  assert.equal(compareLinkIn(null, assistant), null)
+  // the short head form owner:branch
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:b1', assistant).head, 'vanoorschot-assistant:b1')
+})
+
+test('a pull request body names the issues it closes', () => {
+  const desk = { fullName: 'vanoorschot-dev/agent-desk', owner: 'vanoorschot-dev', name: 'agent-desk' }
+  const body = 'Closes vanoorschot-dev/assistant#51. Fixes #3, resolved: https://github.com/SebastiaanvanOorschot/HobbyHub/issues/7\nSee #9'
+  assert.deepEqual(closedBy(body, desk), ['vanoorschot-dev/assistant#51', 'vanoorschot-dev/agent-desk#3', 'sebastiaanvanoorschot/hobbyhub#7'])
+  assert.deepEqual(closedBy(null, desk), [])
 })
 
 test('a public repo has no builder', async () => {
