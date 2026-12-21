@@ -9,7 +9,8 @@ const usage = { get: () => null }
 
 // A tiny fake GitHub for two repos; `fail` makes one repo's calls fail.
 function fakeGh(state) {
-  return {
+  const gh = {
+    getNewest: (path) => gh.get(path),
     get: async (path) => {
       state.calls?.push(path)
       if (state.fail && path.includes(state.fail)) throw new Error('boom')
@@ -25,6 +26,7 @@ function fakeGh(state) {
       throw new Error(`unexpected ${path}`)
     }
   }
+  return gh
 }
 
 test('collects, builds both feeds and the story of the last merge', async () => {

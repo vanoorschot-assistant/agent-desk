@@ -68,25 +68,25 @@ redacted in the public feed.
 - `idle` — not working;
 - `waiting` — Sebastiaan, with items waiting for him;
 - `stale` — working, but no sign of life for 20 minutes: probably a lost
-  stop event, so the page shouldn't look confidently busy;
-- `queued` — only the Secretary: Sebastiaan answered after the label was
-  set, and the next doorbell run picks it up. A page that doesn't know
-  this state draws it as idle.
+  stop event, so the page shouldn't look confidently busy.
+
+When Sebastiaan answered after the label and the next doorbell run picks
+it up, the Secretary is `idle` and `status` says it is queued (see below).
 
 `status` is the line under the name, in plain words:
 
 | When | `status` |
 |---|---|
 | working | `working`, `reviewing`, `checking security`, `testing` |
-| `stale` | `No sign of life for 35 min` (the real time since the last event; pushed again every minute) |
-| `queued` | owner: `queued: your comment on assistant#52 (01:07), starts at the next doorbell run` (clock time in `TIME_ZONE`); public: `queued: an answer from Sebastiaan, starts at the next doorbell run` |
+| `stale` | `No sign of life for 35 min` (the real time since the last event; pushed again whenever the text changes: every minute, after an hour every hour) |
+| the Secretary, queued (`state` is `idle`) | owner: `queued: your comment on assistant#52 (01:07), starts at the next doorbell run` (clock time in `TIME_ZONE`); public: `queued: an answer from Sebastiaan, starts at the next doorbell run` |
 | the Secretary's last doorbell run failed | `Last run failed`, until the next run starts |
 | idle | `idle 12 min` |
 | nothing known since the desk restarted | `No news since the desk restarted` |
 
 `since` is when `state` last changed (for `stale`: 20 minutes after the last
-sign of life; for `queued`: Sebastiaan's answer), or `null` while unknown,
-e.g. right after a restart.
+sign of life; for the queued Secretary: Sebastiaan's answer), or `null`
+while unknown, e.g. right after a restart.
 
 ### Waiting on you
 
@@ -101,16 +101,24 @@ agents and is not shown.
 | Anything else with the label | `Answer` | `Answer` | the bot's newest comment (the issue if there is none) |
 
 - A compare link counts only from the bot, only from its newest comment
-  that has one, and only if it starts with `https://github.com/vanoorschot-dev/`
-  and points to the same repo.
+  that has one (also when that link is no good), and only if it starts
+  with `https://github.com/vanoorschot-dev/`, points to the same repo and
+  has no `.` or `..` path segments (a browser would rewrite those to
+  another address).
 - An issue and the pull request that closes it (`Closes #12` or
   `Closes owner/repo#12` in its description, or the branch of the issue's
-  compare link) are one line; `meta` then says `closes <repo>#<number>`.
+  compare link) are one line; `meta` then says `closes <repo>#<number>`,
+  naming every waiting issue it closes. Only pull requests from the bot or
+  Sebastiaan are joined to an issue: anyone can open one on a public repo.
+  Someone else's pull request is shown only if it has the label itself.
 - `at` is how long it has really been waiting: since the label was set, and
-  for a pull request to review not before it was opened.
+  for a pull request to review not before it was opened. The label time
+  comes from the newest page of the item's events; if it isn't there, it is
+  unknown and `at` is when the item was opened.
 - A comment or review by Sebastiaan after the label takes the item off the
   list at once (the doorbell removes the label only at its next run); the
-  Secretary shows as `queued` instead.
+  Secretary's status says it is queued. Without a known label time an item
+  is never taken off this way.
 
 ### Recent
 

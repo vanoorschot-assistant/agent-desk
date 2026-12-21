@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { STALE_MS, createEventStore, parseAgentEvent } from '../src/events.js'
-import { NOW, agentEvent, ago } from './helpers.js'
+import { NOW, agentEvent, ago, rang } from './helpers.js'
 
 const body = (over = {}) => JSON.stringify({ kind: 'session_start', session: 'abc-123', agentType: null, repo: 'vanoorschot-dev/agent-desk', at: ago(1), data: {}, ...over })
 
@@ -11,7 +11,6 @@ function storeWith(list) {
   return store
 }
 
-const rang = (at) => ({ kind: 'doorbell_rang', session: null, at })
 const done = (at, result) => ({ kind: 'doorbell_done', session: null, at, data: { result } })
 
 test('keeps only names and states of a good event', () => {
@@ -171,12 +170,17 @@ test('a run without a sign of life for 20 minutes is stale, and an event makes i
   assert.deepEqual(store.view(NOW).roles.assistant, { state: 'working', since: ago(1), lastSignOfLifeAt: ago(1) })
 })
 
-test('the next update: when a working role turns stale, then every minute while stale', () => {
+test('the next update: when a working role turns stale, then when its text changes', () => {
   assert.equal(createEventStore().nextUpdateAt(NOW), null)
   const store = storeWith([{ kind: 'subagent_start', agentType: 'worker', at: ago(5) }])
-  assert.equal(store.nextUpdateAt(NOW), Date.parse(ago(5)) + STALE_MS)
-  // Stale for 25.5 minutes: the next whole minute is at 26.
-  assert.equal(store.nextUpdateAt(NOW + 20.5 * 60_000), Date.parse(ago(5)) + 26 * 60_000)
+  const lastAt = Date.parse(ago(5))
+  assert.equal(store.nextUpdateAt(NOW), lastAt + STALE_MS)
+  // 25.5 minutes without a sign of life: every whole minute, next at 26.
+  assert.equal(store.nextUpdateAt(lastAt + 25.5 * 60_000), lastAt + 26 * 60_000)
+  // After an hour the text says hours ("1 h" until 1.5 h, then "2 h"):
+  // only push when that changes.
+  assert.equal(store.nextUpdateAt(lastAt + 70 * 60_000), lastAt + 90 * 60_000)
+  assert.equal(store.nextUpdateAt(lastAt + 100 * 60_000), lastAt + 150 * 60_000)
   store.apply(agentEvent({ kind: 'subagent_stop', agentType: 'worker', at: ago(1) }))
   assert.equal(store.nextUpdateAt(NOW), null)
 })

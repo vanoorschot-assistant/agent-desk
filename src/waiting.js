@@ -11,14 +11,14 @@
 //   review   an open pull request that isn't a draft
 //   answer   anything else with the label
 
-import { itemKey } from './github.js'
-
-const newest = (times) => times.filter(Boolean).sort().at(-1) ?? null
+import { itemKey, newest } from './github.js'
 
 // The open pull requests of an issue: those that say they close it, and the
-// one from the branch of its compare link.
+// one from the branch of its compare link. Only the bot's and Sebastiaan's
+// (`fromTeam`): a stranger's pull request that says "Closes #12" is not
+// joined to the issue, and is only shown if it has the label itself.
 function pullsOf(issue, pulls) {
-  return pulls.filter((p) => p.closes.includes(issue.key) || (issue.compare && p.repoKey === issue.repoKey && p.head === issue.compare.head))
+  return pulls.filter((p) => p.fromTeam && (p.closes.includes(issue.key) || (issue.compare && p.repoKey === issue.repoKey && p.head === issue.compare.head)))
 }
 
 // One line, or one queued answer when Sebastiaan answered after the label.
@@ -51,12 +51,12 @@ export function whatWaits(repos) {
     const issues = labelledIssues.filter((i) => pullsOf(i, [pr]).length)
     if (!pr.labelled && !issues.length) continue
     for (const m of [pr, ...issues]) done.add(m.key)
-    results.push(settle({ action: 'review', item: pr, closes: issues[0] ?? null }, [pr, ...issues]))
+    results.push(settle({ action: 'review', item: pr, closes: issues }, [pr, ...issues]))
   }
 
   for (const item of items.filter((c) => c.labelled && !done.has(c.key))) {
     const opensPr = item.kind === 'issue' && item.compare && !pullsOf(item, pulls).length
-    results.push(settle({ action: opensPr ? 'open-pr' : 'answer', item, closes: null }, [item]))
+    results.push(settle({ action: opensPr ? 'open-pr' : 'answer', item, closes: [] }, [item]))
   }
 
   return {

@@ -95,9 +95,14 @@ export function conversation(over = {}) {
     botCommentUrl: null,
     compare: null,
     ownerAnsweredAt: null,
+    // a pull request by the bot or Sebastiaan, unless a test says otherwise
+    fromTeam: over.kind === 'pr',
     ...over
   }
 }
+
+// The doorbell starting the Secretary, as an agent event.
+export const rang = (at) => ({ kind: 'doorbell_rang', session: null, at })
 
 // An agent event as parseAgentEvent returns it.
 export function agentEvent(over = {}) {

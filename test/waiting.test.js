@@ -6,7 +6,7 @@ import { ago, conversation, repoResult } from './helpers.js'
 const assistant = (conversations) => repoResult({ fullName: 'vanoorschot-dev/assistant', private: true, conversations })
 const compare = { url: 'https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:b1', head: 'vanoorschot-assistant:b1' }
 const short = ({ lines, queued }) => ({
-  lines: lines.map((l) => [l.action, l.item.number, l.closes?.number ?? null, l.at]),
+  lines: lines.map((l) => [l.action, l.item.number, l.closes.map((i) => i.number).join(',') || null, l.at]),
   queued: queued.map((q) => [q.repo.name, q.number, q.at])
 })
 
@@ -33,6 +33,17 @@ test('the three kinds of waiting items', () => {
   })
 })
 
+test("a stranger's pull request that closes a labelled issue leaves the issue's own line", () => {
+  const hobby = (conversations) => repoResult({ fullName: 'SebastiaanvanOorschot/HobbyHub', private: false, conversations })
+  const stranger = { kind: 'pr', number: 70, createdAt: ago(5), closes: ['vanoorschot-dev/assistant#52'], head: 'vanoorschot-assistant:b1', fromTeam: false }
+  const repo = assistant([conversation({ number: 52, labelled: true, labelAt: ago(90), compare })])
+  // not shown, and the issue still says Open PR
+  assert.deepEqual(short(whatWaits([repo, hobby([conversation(stranger)])])).lines, [['open-pr', 52, null, ago(90)]])
+  // with the label on itself it is shown, on its own line
+  const labelled = conversation({ ...stranger, labelled: true, labelAt: ago(3) })
+  assert.deepEqual(short(whatWaits([repo, hobby([labelled])])).lines, [['open-pr', 52, null, ago(90)], ['review', 70, null, ago(3)]])
+})
+
 test('a labelled draft pull request is a question, not a review', () => {
   const repo = assistant([conversation({ kind: 'pr', number: 3, draft: true, labelled: true, labelAt: ago(30) })])
   assert.equal(whatWaits([repo]).lines[0].action, 'answer')
@@ -49,7 +60,7 @@ test('an issue together with its pull request is one line', () => {
   assert.equal(lines.length, 1)
   assert.equal(lines[0].action, 'review')
   assert.equal(lines[0].item.number, 8)
-  assert.equal(lines[0].closes.number, 51)
+  assert.deepEqual(lines[0].closes.map((i) => i.number), [51])
   // waiting since the pull request was opened, not since the label
   assert.equal(lines[0].at, ago(20))
 })
@@ -59,7 +70,7 @@ test('once the pull request of a compare link is open, it is one review line', (
     conversation({ number: 52, labelled: true, labelAt: ago(90), compare }),
     conversation({ kind: 'pr', number: 63, createdAt: ago(10), head: 'vanoorschot-assistant:b1' })
   ])
-  assert.deepEqual(short(whatWaits([repo])).lines, [['review', 63, 52, ago(10)]])
+  assert.deepEqual(short(whatWaits([repo])).lines, [['review', 63, '52', ago(10)]])
 })
 
 test('a compare link whose pull request is still a draft is a question', () => {

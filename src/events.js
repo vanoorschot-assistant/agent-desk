@@ -23,6 +23,7 @@ export const STALE_MS = 20 * 60 * 1000
 // after a day.
 const FORGET_MS = 24 * 60 * 60 * 1000
 const MINUTE = 60 * 1000
+const HOUR = 60 * MINUTE
 const RECENT_MAX = 20
 
 const ROLES = ['assistant', ...AGENT_TYPES]
@@ -80,6 +81,15 @@ export function parseAgentEvent(body, now = Date.now()) {
 function isAbout(e, role) {
   if (role === 'assistant') return e.kind.startsWith('doorbell_') || e.kind.startsWith('subagent_')
   return e.kind.startsWith('subagent_') && e.agentType === role
+}
+
+// When "No sign of life for …" next reads differently. The text is since()
+// in src/feed.js, which rounds: whole minutes in the first hour, then hours,
+// which go up at each half hour (1 h until 1.5 h, then 2 h).
+function nextTextChange(lastAt, now) {
+  const elapsed = now - lastAt
+  if (elapsed < HOUR - MINUTE / 2) return lastAt + (Math.floor(elapsed / MINUTE) + 1) * MINUTE
+  return lastAt + (Math.floor((elapsed - HOUR / 2) / HOUR) + 1) * HOUR + HOUR / 2
 }
 
 export function createEventStore() {
@@ -185,7 +195,7 @@ export function createEventStore() {
   function nextUpdateAt(now = Date.now()) {
     const times = ROLES.map((r) => roleState(r, now))
       .filter((s) => s.state !== 'idle')
-      .map((s) => (s.state === 'working' ? s.lastAt + STALE_MS : s.lastAt + (Math.floor((now - s.lastAt) / MINUTE) + 1) * MINUTE))
+      .map((s) => (s.state === 'working' ? s.lastAt + STALE_MS : nextTextChange(s.lastAt, now)))
     return times.length ? Math.min(...times) : null
   }
 

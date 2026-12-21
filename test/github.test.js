@@ -76,11 +76,14 @@ test('the client sends the owner token and reuses answers on 304', async () => {
   await assert.rejects(noToken.get('/x', 'other'), /403/)
 })
 
+// Answers by path prefix; the first match wins. The real getNewest reads the
+// last page; here every list has one page.
 function fakeGh(routes) {
-  return { get: async (path) => {
+  const get = async (path) => {
     for (const [prefix, data] of routes) if (path.startsWith(prefix)) return typeof data === 'function' ? data(path) : data
     throw new Error(`unexpected ${path}`)
-  } }
+  }
+  return { get, getNewest: get }
 }
 
 test('reads a private repo: tasks, merged work, PA commits, the runner', async () => {
@@ -142,9 +145,13 @@ test('reads a private repo: tasks, merged work, PA commits, the runner', async (
     botCommentUrl: 'c3',
     // from the newest bot comment that has one; the full stop is not part of the branch
     compare: { url: 'https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:fix-it', head: 'vanoorschot-assistant:fix-it' },
-    ownerAnsweredAt: ago(20)
+    ownerAnsweredAt: ago(20),
+    fromTeam: false
   })
   assert.equal(conv(9).head, 'vanoorschot-assistant:fix-it')
+  assert.equal(conv(9).fromTeam, true)
+  // Sebastiaan's own pull request, from the org's repo
+  assert.equal(conv(7).fromTeam, true)
   assert.deepEqual(conv(9).closes, ['vanoorschot-dev/link-pilot#5'])
   assert.equal(conv(9).ownerAnsweredAt, ago(15))
   assert.equal(conv(9).labelAt, null)
@@ -167,8 +174,88 @@ test('a compare link counts only from the org and for the same repo', () => {
   assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/webserver/compare/main...vanoorschot-assistant:webserver:x', assistant), null)
   assert.equal(compareLinkIn('http://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:x', assistant), null)
   assert.equal(compareLinkIn(null, assistant), null)
-  // the short head form owner:branch
+  // the short head form owner:branch, and a branch with a slash
   assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:b1', assistant).head, 'vanoorschot-assistant:b1')
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:feat/x', assistant).head, 'vanoorschot-assistant:feat/x')
+})
+
+test('a compare link with "." or ".." segments does not count: it could lead anywhere', () => {
+  const assistant = { fullName: 'vanoorschot-dev/assistant', owner: 'vanoorschot-dev', name: 'assistant', private: true }
+  // a browser makes these https://github.com/stranger/evil/pull/1 and https://github.com/stranger/x/compare/...
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:b1/../../../../stranger/evil/pull/1', assistant), null)
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/../../../stranger/x/compare/master...stranger:x:y', assistant), null)
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:b1/./x', assistant), null)
+  // percent-encoded dots end the link before them; what is left is the plain branch
+  assert.equal(compareLinkIn('https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:b1/%2e%2e/%2e%2e/x', assistant).url, 'https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:b1/')
+})
+
+test('getNewest reads the last page of a list through the Link header', async () => {
+  const seen = []
+  const page = (data, link = null) => ({ status: 200, ok: true, json: async () => data, headers: { get: (h) => ({ link, etag: null })[h] ?? null } })
+  const fetchImpl = async (url) => {
+    seen.push(url)
+    if (url.endsWith('page=3')) return page([{ n: 3 }])
+    return page([{ n: 1 }], '<https://api.github.com/repos/o/r/issues/1/events?per_page=100&page=2>; rel="next", <https://api.github.com/repos/o/r/issues/1/events?per_page=100&page=3>; rel="last"')
+  }
+  const gh = createGitHub(cfg, { fetchImpl })
+  assert.deepEqual(await gh.getNewest('/repos/o/r/issues/1/events?per_page=100', 'o'), [{ n: 3 }])
+  assert.deepEqual(seen, ['https://api.github.com/repos/o/r/issues/1/events?per_page=100', 'https://api.github.com/repos/o/r/issues/1/events?per_page=100&page=3'])
+  // one page: no Link header, the first answer is the newest
+  const single = createGitHub(cfg, { fetchImpl: async () => page([{ n: 1 }]) })
+  assert.deepEqual(await single.getNewest('/repos/o/r/issues/2/events', 'o'), [{ n: 1 }])
+  // a Link to another host is not followed
+  const elsewhere = createGitHub(cfg, { fetchImpl: async () => page([{ n: 1 }], '<https://evil.test/x?page=9>; rel="last"') })
+  assert.deepEqual(await elsewhere.getNewest('/repos/o/r/issues/3/events', 'o'), [{ n: 1 }])
+})
+
+// One labelled issue #5 and one open pull request in link-pilot, with these
+// comments and events, as readRepo reads them.
+async function readOneIssue({ comments = [], events = [], pulls = [] }) {
+  const base = '/repos/vanoorschot-dev/link-pilot'
+  const gh = fakeGh([
+    [`${base}/issues?state=open&labels=needs-sebastiaan`, [{ number: 5, title: 'Q', html_url: 'u5', created_at: ago(300) }]],
+    [`${base}/issues/5/events`, events],
+    [`${base}/issues/5/comments`, comments],
+    [`${base}/issues/`, []],
+    [`${base}/pulls/`, []],
+    [`${base}/pulls`, pulls],
+    [`${base}/actions/runs`, { workflow_runs: [] }],
+    [`${base}/`, []],
+    [base, { private: true }]
+  ])
+  return readRepo(gh, 'vanoorschot-dev/link-pilot', cfg, NOW)
+}
+const goodLink = 'https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:b1'
+
+test('a good compare link in a comment by someone other than the bot is ignored', async () => {
+  const r = await readOneIssue({ comments: [{ user: { login: 'stranger' }, body: goodLink, html_url: 'cx', created_at: ago(5) }] })
+  assert.equal(r.conversations[0].compare, null)
+  assert.equal(r.conversations[0].botCommentUrl, null)
+})
+
+test("the bot's newest comment with a compare link wins, also when its link is no good", async () => {
+  const r = await readOneIssue({
+    comments: [
+      { user: { login: 'vanoorschot-assistant' }, body: goodLink, html_url: 'c1', created_at: ago(50) },
+      { user: { login: 'vanoorschot-assistant' }, body: 'https://github.com/vanoorschot-dev/webserver/compare/main...vanoorschot-assistant:webserver:b2', html_url: 'c2', created_at: ago(10) }
+    ]
+  })
+  assert.equal(r.conversations[0].compare, null)
+  assert.equal(r.conversations[0].botCommentUrl, 'c2')
+})
+
+test('a label event not on the last page of events leaves the label time unknown', async () => {
+  // The fake's getNewest gives only the last page: other events, no label.
+  const r = await readOneIssue({ events: [{ event: 'assigned', created_at: ago(3) }], comments: [{ user: { login: 'SebastiaanvanOorschot' }, created_at: ago(2) }] })
+  assert.equal(r.conversations[0].labelAt, null)
+  assert.equal(r.conversations[0].ownerAnsweredAt, ago(2))
+})
+
+test("only the bot's and Sebastiaan's pull requests count as the team's", async () => {
+  const pr = (number, login, headOwner) => ({ number, state: 'open', title: 'T', html_url: `u${number}`, created_at: ago(9), updated_at: ago(9), draft: false, body: 'Closes #5', user: { login }, head: { label: `${headOwner}:b`, sha: `s${number}`, repo: { owner: { login: headOwner } } } })
+  const r = await readOneIssue({ pulls: [pr(11, 'stranger', 'stranger'), pr(12, 'vanoorschot-assistant', 'vanoorschot-assistant'), pr(13, 'SebastiaanvanOorschot', 'vanoorschot-dev')] })
+  const team = Object.fromEntries(r.conversations.filter((c) => c.kind === 'pr').map((c) => [c.number, c.fromTeam]))
+  assert.deepEqual(team, { 11: false, 12: true, 13: true })
 })
 
 test('a pull request body names the issues it closes', () => {

@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { assertNoPrivateNames, buildFeed, since } from '../src/feed.js'
 import { createEventStore } from '../src/events.js'
-import { NOW, agentEvent, ago, conversation, repoResult, usageReport } from './helpers.js'
+import { NOW, agentEvent, ago, conversation, rang, repoResult, usageReport } from './helpers.js'
 
 // The event state after these events, as the collector hands it to the feed.
 function agentsAfter(list, now = NOW) {
@@ -125,7 +125,6 @@ test('a quiet desk without any data still makes a valid feed', () => {
 })
 
 const agent = (f, id) => f.map.agents.find((a) => a.id === id)
-const rang = (at) => ({ kind: 'doorbell_rang', session: null, at })
 
 test('right after a restart of the desk, no news instead of idle', () => {
   // The exporter says active, but no event says so: nothing is known yet.
@@ -256,7 +255,8 @@ test('an answer by Sebastiaan after the label: not shown, the Secretary is queue
   assert.deepEqual(f.waiting, [])
   assert.equal(f.stats.waiting, 0)
   const secretary = agent(f, 'assistant')
-  assert.equal(secretary.state, 'queued')
+  // a state the page already knows; the queue is in the status line
+  assert.equal(secretary.state, 'idle')
   assert.equal(secretary.since, answeredAt)
   assert.equal(secretary.status, 'queued: your comment on link-pilot#52 (01:07), starts at the next doorbell run')
 
@@ -275,6 +275,16 @@ test('an issue together with its pull request is one line', () => {
   assert.equal(f.waiting.length, 1)
   assert.equal(f.waiting[0].title, 'Review and merge HobbyHub#8 — Plain words')
   assert.equal(f.waiting[0].meta, 'pull request ready · closes link-pilot#51')
+})
+
+test('a pull request that closes two waiting issues names both', () => {
+  const f = buildFeed('owner', waitingInput([
+    conversation({ number: 51, labelled: true, labelAt: ago(90) }),
+    conversation({ number: 52, labelled: true, labelAt: ago(80) }),
+    conversation({ kind: 'pr', number: 8, title: 'Both', url: 'u8', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#51', 'vanoorschot-dev/link-pilot#52'] })
+  ]))
+  assert.equal(f.waiting.length, 1)
+  assert.equal(f.waiting[0].meta, 'pull request ready · closes link-pilot#51, link-pilot#52')
 })
 
 test('more than five waiting items: the feed says how many are not shown', () => {

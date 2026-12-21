@@ -35,9 +35,11 @@ function roleStatus(role, busyText, now) {
 
 // The Secretary's tile: at work, queued (Sebastiaan answered, the next
 // doorbell run picks it up), no sign of life, the last run failed, or idle.
+// Queued is idle with its own status line: the page knows no other states
+// than working, idle, waiting and stale.
 function secretaryTile(assistant, { lastRunResult, queued, queuedText }, now) {
   if (assistant.state === 'working') return { state: 'working', since: assistant.since, status: 'working' }
-  if (queued.length) return { state: 'queued', since: queued[0].at, status: queuedText }
+  if (queued.length) return { state: 'idle', since: queued[0].at, status: queuedText }
   if (lastRunResult === 'failed' && assistant.state === 'idle') return { state: 'idle', since: assistant.since, status: 'Last run failed' }
   return { state: assistant.state, since: assistant.since, status: roleStatus(assistant, 'working', now) }
 }
@@ -55,7 +57,7 @@ function waitingItem(line) {
   const url = { 'open-pr': item.compare?.url, review: item.url, answer: item.botCommentUrl ?? item.url }[line.action]
   return {
     title: `${texts.verb} ${item.repo.name}#${item.number} — ${item.title}`,
-    meta: line.closes ? `${texts.meta} · closes ${line.closes.repo.name}#${line.closes.number}` : texts.meta,
+    meta: line.closes.length ? `${texts.meta} · closes ${line.closes.map((i) => `${i.repo.name}#${i.number}`).join(', ')}` : texts.meta,
     at: line.at,
     url,
     action: texts.action
