@@ -206,8 +206,9 @@ export function compareLinkIn(body, repo, botLogin) {
 
 // The first non-empty line of a text, trimmed.
 const firstLine = (s) => String(s ?? '').split('\n').find((l) => l.trim())?.trim() ?? ''
-// How much of the Secretary's question the owner's row shows.
-const QUESTION_LENGTH = 160
+// How much of one line of text the desk shows: the Secretary's question in
+// the owner's row, and each message of the finished task's story.
+const LINE_LENGTH = 160
 const cutTo = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 
 // The Secretary's hand-off: a comment whose first line is the READY TO MERGE
@@ -333,7 +334,7 @@ async function readConversation(gh, base, owner, item, repo, config, now) {
     ...item,
     labelAt: labelTime(events, config.waitingLabel),
     botCommentUrl: botComment?.html_url ?? null,
-    botFirstLine: botComment ? cutTo(firstLine(botComment.body), QUESTION_LENGTH) : null,
+    botFirstLine: botComment ? cutTo(firstLine(botComment.body), LINE_LENGTH) : null,
     handedOff,
     compare: handedOff ? handOffCompare(botComment.body, repo, config.assistantLogin) : null,
     gate,
@@ -373,13 +374,18 @@ function pullItem(pr, issue, repo, config) {
   }
 }
 
-// The items with the install label, open or closed: the merge closes the
-// issue, and the install on the VM comes after it. The runbook step is the
-// "Install:" line in the bot's newest comment that has one.
+// A labelled item whose change is in: a closed issue (the merge closed it),
+// or a merged pull request. The issues list says so in
+// `pull_request.merged_at`; a pull request closed without a merge is not in.
+const changeIsIn = (i) => i.state === 'closed' && (!i.pull_request || Boolean(i.pull_request.merged_at))
+
+// The items with the install label whose change is in: the install on the VM
+// comes after the merge, so an open one is not his step yet. The runbook step
+// is the "Install:" line in the bot's newest comment that has one.
 async function readInstalls(gh, base, owner, config, now) {
   const labelled = await gh.get(`${base}/issues?state=all&labels=${encodeURIComponent(config.installLabel)}&per_page=100`, owner)
   return Promise.all(
-    labelled.map(async (i) => {
+    labelled.filter(changeIsIn).map(async (i) => {
       const [events, comments] = await Promise.all([
         gh.getNewest(`${base}/issues/${i.number}/events?per_page=100`, owner),
         gh.getNewest(commentsPath(base, i.number, now), owner)
@@ -507,19 +513,18 @@ export async function readThread(gh, repo, pr, config, paShas) {
     gh.get(`${base}/pulls/${pr.number}/reviews?per_page=30`, repo.owner),
     gh.get(`${base}/issues/${pr.number}/comments?per_page=30`, repo.owner)
   ])
-  const cut = (s) => (s.length > 160 ? `${s.slice(0, 157)}…` : s)
 
   const openedBy = authorRole({ headOwner: pr.head?.repo?.owner?.login, headSha: pr.head?.sha }, pr.user?.login, config, paShas)
   const messages = [
-    { at: pr.created_at, role: openedBy, text: cut(`Opened: ${pr.title}`), generic: 'Opens a pull request.' },
+    { at: pr.created_at, role: openedBy, text: cutTo(`Opened: ${pr.title}`, LINE_LENGTH), generic: 'Opens a pull request.' },
     ...reviews
       .filter((r) => r.submitted_at)
       .map((r) => {
         const state = String(r.state).toLowerCase()
         const generic = state === 'approved' ? 'Approves.' : state === 'changes_requested' ? 'Asks for changes.' : 'Reviews the change.'
-        return { at: r.submitted_at, role: roleOf(r.user?.login, config, { review: true }), text: cut(firstLine(r.body) || generic), generic }
+        return { at: r.submitted_at, role: roleOf(r.user?.login, config, { review: true }), text: cutTo(firstLine(r.body) || generic, LINE_LENGTH), generic }
       }),
-    ...comments.map((c) => ({ at: c.created_at, role: roleOf(c.user?.login, config), text: cut(firstLine(c.body)), generic: 'Comments.' })),
+    ...comments.map((c) => ({ at: c.created_at, role: roleOf(c.user?.login, config), text: cutTo(firstLine(c.body), LINE_LENGTH), generic: 'Comments.' })),
     { at: pr.merged_at, role: roleOf(pr.merged_by?.login ?? config.ownerLogin, config), text: 'Merged.', generic: 'Merges. Nothing ships without this step.' }
   ]
     .filter((m) => m.role && m.at)

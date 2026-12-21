@@ -450,13 +450,18 @@ test('no review-gate status, or one GitHub refuses to show', async () => {
   assert.deepEqual(prOf(pending).gate, { state: 'pending', reason: 'checking…' })
 })
 
-test('items with the install label, also closed ones, with the runbook step from the bot', async () => {
+test('items with the install label whose change is in, with the runbook step from the bot', async () => {
   const step = 'https://github.com/vanoorschot-dev/link-pilot/blob/master/docs/runbook.md#step-3'
   const base = '/repos/vanoorschot-dev/link-pilot'
   const gh = fakeGh([
     [`${base}/issues?state=all&labels=needs-install`, [
       { number: 931, state: 'closed', title: 'Example install', html_url: 'u931', created_at: ago(900) },
-      { number: 932, state: 'open', title: 'Example change', html_url: 'u932', created_at: ago(800), pull_request: {} }
+      { number: 932, state: 'closed', title: 'Example change', html_url: 'u932', created_at: ago(800), pull_request: { merged_at: ago(40) } },
+      // not in yet: an open issue (labelled at the hand-off, before the
+      // merge), an open pull request, and one closed without a merge
+      { number: 933, state: 'open', title: 'Example open', html_url: 'u933', created_at: ago(700) },
+      { number: 934, state: 'open', title: 'Example open PR', html_url: 'u934', created_at: ago(600), pull_request: { merged_at: null } },
+      { number: 935, state: 'closed', title: 'Example dropped PR', html_url: 'u935', created_at: ago(500), pull_request: { merged_at: null } }
     ]],
     [`${base}/issues/931/events`, [{ event: 'labeled', label: { name: 'needs-install' }, created_at: ago(60) }, { event: 'labeled', label: { name: 'needs-sebastiaan' }, created_at: ago(30) }]],
     [`${base}/issues/931/comments`, [
