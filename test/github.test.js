@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { closedBy, compareLinkIn, createGitHub, describeEvent, openLinkIn, readRepo, readThread, roleOf, runbookIn, stepLink, stepsIn } from '../src/github.js'
+import { closedBy, compareLinkIn, createGitHub, describeEvent, lookFirstIn, openLinkIn, readRepo, readThread, roleOf, runbookIn, stepLink, stepsIn } from '../src/github.js'
 import { createEventStore } from '../src/events.js'
 import { assertNoPrivateNames, buildFeed } from '../src/feed.js'
 import { nextSteps } from '../src/waiting.js'
@@ -588,7 +588,8 @@ test('a compare step closes only what the open row would: this issue in its own 
 // answers for the pull requests the steps name: `pulls` per "name/number",
 // `heads` per compare branch, `statuses` for link-pilot's head commits
 // (link-pilot has the review gate in these settings, HobbyHub doesn't).
-function readWithSteps(steps, { pulls = {}, heads = {}, statuses = () => [], blockedBy = [], calls = [] } = {}) {
+// `body`: the whole hand-off instead of withSteps(...steps).
+function readWithSteps(steps, { pulls = {}, heads = {}, statuses = () => [], blockedBy = [], calls = [], body = withSteps(...steps) } = {}) {
   const pull = (path) => {
     calls.push(path)
     const pr = pulls[path.split('/').slice(-3).filter((p) => p !== 'pulls').join('/')]
@@ -597,7 +598,7 @@ function readWithSteps(steps, { pulls = {}, heads = {}, statuses = () => [], blo
   }
   const base = '/repos/vanoorschot-dev/link-pilot'
   return readOneIssue({
-    comments: [byBot(withSteps(...steps), 10, 'c1')],
+    comments: [byBot(body, 10, 'c1')],
     statuses,
     routes: [
       [`${base}/pulls?head=`, (path) => {
@@ -606,7 +607,8 @@ function readWithSteps(steps, { pulls = {}, heads = {}, statuses = () => [], blo
       }],
       [`${base}/pulls/9`, pull],
       [`${base}/issues/905/dependencies/blocked_by`, blockedBy],
-      ['/repos/SebastiaanvanOorschot/HobbyHub/pulls/', pull]
+      ['/repos/SebastiaanvanOorschot/HobbyHub/pulls/', pull],
+      ['/repos/vanoorschot-dev/HobbyHub/pulls/', pull]
     ]
   })
 }
@@ -675,6 +677,85 @@ test('a step whose link is not safe stays the current step, without a button, an
   const r = await readWithSteps(['Merge it: https://github.com/stranger/x/pull/1', `Then: ${PR_STEP}`], { calls })
   assert.deepEqual(r.conversations[0].steps.current, { number: 1, text: 'Merge it', url: null, waitsFor: null })
   assert.deepEqual(calls, [])
+})
+
+// A hand-off with a "Look first" picture for the HobbyHub pull request on its
+// "Merge here:" line, and that pull request as step 1.
+const ORG_PR = 'https://github.com/vanoorschot-dev/HobbyHub/pull/913'
+const DOCS_PR = 'https://github.com/vanoorschot-dev/link-pilot/pull/9'
+const LOOK = 'https://github.com/vanoorschot-dev/HobbyHub/actions/runs/123456/artifacts/7890'
+const LOOK_STEPS = [`Merge HobbyHub#913: ${ORG_PR}`, `Merge the docs: ${DOCS_PR}`]
+const withLook = (top, steps = LOOK_STEPS) => `${READY}\n${top.join('\n')}\nDocs: none, because an example.\n\nYour steps:\n${steps.map((s, i) => `${i + 1}. ${s}`).join('\n')}\n`
+const lookOf = async (body, pulls = { 'HobbyHub/913': { state: 'open', merged_at: null } }) => (await readWithSteps([], { body, pulls })).conversations[0].steps?.current?.lookFirst ?? null
+
+test('"Look first" below "Merge here:" is a second link on the step of that pull request', async () => {
+  const body = withLook([`Merge here: ${ORG_PR}`, `Look first: ${LOOK}`])
+  const r = await readWithSteps([], { body, pulls: { 'HobbyHub/913': { state: 'open', merged_at: null } } })
+  assert.deepEqual(r.conversations[0].steps, { count: 2, current: { number: 1, text: 'Merge HobbyHub#913', url: ORG_PR, waitsFor: null, lookFirst: LOOK } })
+  // "\r\n" line ends and spaces after the link
+  assert.equal(await lookOf(body.replaceAll('\n', '\r\n').replace(LOOK, `${LOOK}  `)), LOOK)
+  // also when the step links a tab of that pull request
+  assert.equal(await lookOf(withLook([`Merge here: ${ORG_PR}`, `Look first: ${LOOK}`], [`Merge it: ${ORG_PR}/files`])), LOOK)
+  // it never waits for the look: once merged, the next step, without the picture
+  const next = await readWithSteps([], { body, pulls: { 'HobbyHub/913': merged, 'link-pilot/9': { state: 'open', merged_at: null, head: { sha: SHA } } } })
+  assert.equal(next.conversations[0].steps.current.number, 2)
+  assert.equal(next.conversations[0].steps.current.lookFirst, undefined)
+})
+
+test('"Look first" counts only directly below a "Merge here:" line that is the second line', async () => {
+  const misplaced = [
+    [`Merge here: ${ORG_PR}`, '', `Look first: ${LOOK}`],
+    [`Look first: ${LOOK}`, `Merge here: ${ORG_PR}`],
+    ['Some words first.', `Merge here: ${ORG_PR}`, `Look first: ${LOOK}`],
+    [`Look first: ${LOOK}`],
+    [`Merge here: ${ORG_PR}/files`, `Look first: ${LOOK}`],
+    [`Merge here: <${ORG_PR}>`, `Look first: ${LOOK}`],
+    [`**Merge here:** ${ORG_PR}`, `Look first: ${LOOK}`],
+    [`Merge here: ${ORG_PR}`, `**Look first:** ${LOOK}`],
+    [`Merge here: ${ORG_PR}`, `  Look first: ${LOOK}`]
+  ]
+  for (const top of misplaced) assert.equal(await lookOf(withLook(top)), null, top.join(' | '))
+})
+
+test('"Look first" takes only a HobbyHub run artifact of the org, exactly in that form', () => {
+  const at = (link) => lookFirstIn(`${READY}\nMerge here: ${ORG_PR}\nLook first: ${link}`)
+  assert.deepEqual(at(LOOK), { pull: 'vanoorschot-dev/hobbyhub#913', url: LOOK })
+  const rejected = [
+    'https://github.com/vanoorschot-dev/agent-desk/actions/runs/123456/artifacts/7890',
+    'https://github.com/vanoorschot-dev/hobbyhub/actions/runs/123456/artifacts/7890',
+    'https://github.com/stranger/HobbyHub/actions/runs/123456/artifacts/7890',
+    'https://github.com/SebastiaanvanOorschot/HobbyHub/actions/runs/123456/artifacts/7890',
+    `${LOOK}?download=1`,
+    `${LOOK}#top`,
+    `${LOOK}/`,
+    'https://github.com/vanoorschot-dev/HobbyHub/actions/runs/123456/artifacts/../../../../stranger/x',
+    'https://github.com/vanoorschot-dev/HobbyHub/actions/runs/123456/../artifacts/7890',
+    'https://github.com/vanoorschot-dev/HobbyHub/actions/runs/123456/artifacts/%2e%2e',
+    'https://github.com/vanoorschot-dev/HobbyHub/actions/runs/abc/artifacts/7890',
+    'https://github.com/vanoorschot-dev/HobbyHub/pull/913',
+    LOOK.replace('https:', 'http:'),
+    LOOK.replace('github.com', 'github.com.evil.test'),
+    LOOK.replace('github.com', 'user@github.com'),
+    `<${LOOK}>`,
+    `${LOOK} and more`,
+    `${LOOK}.`
+  ]
+  for (const link of rejected) assert.equal(at(link), null, link)
+})
+
+test('"Look first" is not on a step of another pull request, nor without a steps block', async () => {
+  // "Merge here:" names another pull request than the current step's
+  const other = withLook(['Merge here: https://github.com/vanoorschot-dev/HobbyHub/pull/914', `Look first: ${LOOK}`])
+  assert.equal(await lookOf(other), null)
+  // the same number in another repo
+  const elsewhere = withLook([`Merge here: ${ORG_PR}`, `Look first: ${LOOK}`], [`Merge it: ${PR_STEP}`])
+  assert.equal(await lookOf(elsewhere), null)
+  // a step without a safe link
+  assert.equal(await lookOf(withLook([`Merge here: ${ORG_PR}`, `Look first: ${LOOK}`], ['Merge it: https://github.com/stranger/HobbyHub/pull/913'])), null)
+  // no "Your steps:" block: no step, and the link is nowhere in what was read
+  const r = await readWithSteps([], { body: `${READY}\nMerge here: ${ORG_PR}\nLook first: ${LOOK}\n` })
+  assert.equal(r.conversations[0].steps, null)
+  assert.doesNotMatch(JSON.stringify(r.conversations), /artifacts/)
 })
 
 test('a handed-off issue knows the open issues that block it', async () => {

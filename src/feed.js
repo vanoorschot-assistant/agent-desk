@@ -109,12 +109,15 @@ const STEPS = {
     url: item.compare.url,
     action: item.compare.url ? 'Open PR' : null
   }),
-  // The step's own words from the hand-off, as the title.
+  // The step's own words from the hand-off, as the title. A second button,
+  // `lookFirst`, only when the hand-off gives a picture for this step's pull
+  // request (readRepo checks the link).
   step: (item, line) => ({
     title: line.step.text,
     meta: `step ${line.step.number} of ${line.steps} in the hand-off on ${ref(item)} — ${item.title}`,
     url: line.step.url,
-    action: line.step.url ? 'Open' : null
+    action: line.step.url ? 'Open' : null,
+    ...(line.step.lookFirst ? { lookFirst: line.step.lookFirst } : {})
   }),
   answer: (item) => ({
     title: `Answer ${ref(item)} — ${item.botFirstLine || item.title}`,

@@ -66,7 +66,7 @@ redacted or absent in the public feed.
 | `status` | `{ state: "working" \| "idle", text }` | Pill in the header and on the card. |
 | `latest` | `{ text, at }` | Last line on the homepage card. |
 | `stats` | `{ tasksDone7d, prsMerged7d, waiting, roles, uptime30d }` | Numbers; `uptime30d` in percent, or `null` while unknown (shown as —). `roles` counts the flow without Sebastiaan: the Secretary, the subagent roles and the builder. |
-| `waiting` | `[{ kind, title, meta, at, url, action }]` | *owner*: Sebastiaan's next steps, at most 5; `[]` in the public feed. See "Your next step" below. (The field keeps its old name, so a page that draws `title`, `meta`, `url` and `action` keeps working.) |
+| `waiting` | `[{ kind, title, meta, at, url, action, lookFirst? }]` | *owner*: Sebastiaan's next steps, at most 5; `[]` in the public feed. See "Your next step" below. (The field keeps its old name, so a page that draws `title`, `meta`, `url` and `action` keeps working.) `lookFirst` is only on a `step` row with a picture to look at first, see "Look first" below. |
 | `waitingNotShown` | number | *owner*: how many next steps are past the first 5; `0` in the public feed. `stats.waiting` is not the total: it leaves out `drag` rows. |
 | `fixing` | `[{ text, at, url }]` | *owner*: the Secretary's pull requests that can't be merged yet, oldest first; `[]` in the public feed. See "Your next step" below. |
 | `held` | `[{ text, at, url }]` | *owner*: steps that would be Sebastiaan's but have to wait, shown under the Secretary, longest waiting first; `[]` in the public feed. See "Your next step" below. |
@@ -179,7 +179,7 @@ order):
 |---|---|---|---|---|
 | `merge` | An open pull request by the bot or Sebastiaan, in a repo where the review gate runs, whose commit status `review-gate` on its head commit, set by `github-actions[bot]`, is `success`. `meta` says `review-gate green · check the verdicts on <repo>#<n> first`, with the issue of its first closing reference (the one the gate reads), or `the pull request` when it has none. A draft too: `meta` then also says to click Ready for review first. | `Merge PR` | `Merge` | the pull request |
 | `open` | An issue with the label whose newest bot comment is the hand-off (its first line starts with `READY TO MERGE:`), that hand-off has a compare link, and no pull request is open for it yet | `Open the pull request for` | `Open PR` | the link from the hand-off, exactly as written (see below) |
-| `step` | An issue with the label whose newest bot comment is the hand-off, and that hand-off has a `Your steps:` block (see below): its first step GitHub doesn't show as done. It takes the place of the issue's `open` or `merge` row. | the step's own words from the hand-off; `meta` is `step <n> of <count> in the hand-off on <repo>#<n> — <title>` | `Open` | the step's link (see below) |
+| `step` | An issue with the label whose newest bot comment is the hand-off, and that hand-off has a `Your steps:` block (see below): its first step GitHub doesn't show as done. It takes the place of the issue's `open` or `merge` row. It may have a second button, `lookFirst` (see "Look first" below). | the step's own words from the hand-off; `meta` is `step <n> of <count> in the hand-off on <repo>#<n> — <title>` | `Open` | the step's link (see below) |
 | `answer` | Anything with the label whose newest bot comment is not the hand-off | `Answer <repo>#<n> — <first line of that comment>` (the item's title when the bot has no comment); `meta` is the item's title | `Answer` | the bot's newest comment (the item if there is none) |
 | `install` | An issue with the label `needs-install` that is closed (the merge closed it), or a pull request with that label that is merged. An open one gives no row yet: the install comes after the merge. Only one at a time (see below). `meta` says what ends the row: `… post your report starting with "Installed" on <repo>#<n>`. | `Desktop session: install <repo>#<n>` (`and <repo>#<n>` for each item it also covers) | `Runbook` | the runbook step from the bot (see below) |
 | `drag` | One of the top 2 cards in the board's Backlog column whose "blocked by" issues are all closed | `Drag <repo>#<n> to Ready` | `Board` | the board |
@@ -280,6 +280,22 @@ link the desk made up.
   `owner/repo#12` or an issue URL) nor the gate's pattern may find a
   reference in its `body`. Otherwise the step keeps its words without a
   button, and isn't checked on GitHub.
+- **Look first.** A hand-off for a HobbyHub pull request that changes the
+  page has a picture of it: its second line (the first below
+  `READY TO MERGE:`) is `Merge here: <pull request>`, and directly below it
+  is a line `Look first: <link>`. The `step` row whose link is that pull
+  request (also a tab of it, such as `/files`) gets the link as `lookFirst`,
+  a second button next to its own. It is no step of its own: the desk can't
+  see whether he looked, so it never makes the step wait or done. It
+  counts only when both lines are exactly in that place and form, with
+  nothing else on them but spaces after the link: `Merge here:` names
+  `https://github.com/vanoorschot-dev/<repo>/pull/<n>` (no tab, query or
+  anchor), and the link is exactly
+  `https://github.com/vanoorschot-dev/HobbyHub/actions/runs/<digits>/artifacts/<digits>`
+  (no query, anchor, `.` or `..` segment, `http:`, other repo or owner).
+  Otherwise, or on any other row, there is no `lookFirst` field at all. The
+  page checks the same form again before it draws the button. The public
+  feed has no rows, so never a `lookFirst`.
 - **The runbook step** is a line `Install: <link>` in the bot's newest
   comment that has one, read from the last 30 days of comments. The link
   must be a file on the default branch of a watched repo of the org,
