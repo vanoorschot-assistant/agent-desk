@@ -43,7 +43,8 @@ the feed until that is solved.
 
 The latest report is kept in `/data/usage.json`, so a restart doesn't lose
 it. Its tokens and sessions count the sessions on the agent VM only; the
-feed says so.
+owner feed says so. Only the owner feed has these numbers (`usage`); the
+public feed shows only `sessions24h`, as the sessions count in the flow.
 
 # Agent events
 
