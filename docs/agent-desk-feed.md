@@ -209,8 +209,24 @@ link the desk made up.
   is the same file (the part before `#`) are one row, for the newest merged
   one, naming the others. Of those rows only the one whose change got in
   first (merged, or closed for an issue) is his; the others are `held` with
-  `waits for <repo>#<n> to be installed first`. A row goes away when the
-  Secretary takes `needs-install` off (after his report), at the next read.
+  `waits for <repo>#<n> to be installed first`. An item leaves its row as
+  soon as the desk reads his report on it, and at the latest when the
+  Secretary takes `needs-install` off; the next install is then his at once.
+- **His install report** ends an item's install row when it is a comment on
+  that item (each item looks only at its own comments) that:
+  - is by Sebastiaan (his login, in any case); anyone else's doesn't count;
+  - starts with `Installed` or `**Installed**`, after optional whitespace,
+    as a word of its own: `Installed.`, `Installed:` and
+    `Installed on VM 102` count, `Installedx` and `Installed` further down
+    the text don't. The case counts: `installed` doesn't;
+  - is newer than when `needs-install` was last set. When that time is
+    unknown (not on the newest page of the item's events), no report counts
+    and the row stays, as a report may be from an earlier install.
+
+  The report is only seen among the comments the desk reads: the newest
+  page (up to 100) of those from the last 30 days. A report outside that
+  leaves the row until the Secretary takes the label off. The desk reads
+  the report at the webhook for the comment, or at the next poll.
 
 - **The gate decides which pull requests are shown**, not whether to merge:
   green only says the Secretary handed off this commit, so `meta` sends
@@ -264,6 +280,14 @@ link the desk made up.
     its branch (one closed without merging doesn't count);
   - any other step can't be checked, so it stays the current step until a
     new hand-off replaces the block. A failed read also counts as not done.
+
+  A step's pull request may be in another repo than the hand-off. After a
+  `pull_request` webhook from a repo (a pull request opened, merged, …),
+  the desk reads that repo again and also every other watched repo with a
+  hand-off whose current step is a pull request or compare link in it, so
+  the next step shows without waiting for the poll. Only repos in `REPOS`
+  are read: a link to any other repo never makes the desk read it. The
+  other webhook events re-read only their own repo.
 
   When every step is done, the issue gives the rows it would give without
   a block (a `merge` once its pull request's gate is green). A link is a
