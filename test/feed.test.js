@@ -333,7 +333,7 @@ function waitingInput(privConversations, pubConversations = []) {
 const compare = { url: 'https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:b1?quick_pull=1&title=Make+a+PR&body=Closes+%23901', head: 'vanoorschot-assistant:b1' }
 const handOff = `READY TO MERGE: ${'a'.repeat(40)} · reviewer APPROVE · security NO BLOCKERS`
 const card = { repo: { fullName: 'vanoorschot-dev/link-pilot', name: 'link-pilot' }, number: 906, title: 'Example card', url: 'u6', at: ago(15), boardUrl: 'https://github.com/orgs/vanoorschot-dev/projects/1' }
-const install = (runbook) => ({ kind: 'issue', number: 905, title: 'Example install', url: 'u5', createdAt: ago(300), labelAt: ago(25), runbook })
+const install = (runbook, over = {}) => ({ kind: 'issue', number: 905, title: 'Example install', url: 'u5', createdAt: ago(300), mergedAt: ago(30), labelAt: ago(25), runbook, handedOff: true, blockedBy: [], ...over })
 const runbook = 'https://github.com/vanoorschot-dev/link-pilot/blob/master/docs/runbook.md#step-3'
 
 test('every kind of next step, with its button and link', () => {
@@ -344,7 +344,7 @@ test('every kind of next step, with its button and link', () => {
     conversation({ kind: 'pr', number: 904, title: 'Fix it', url: 'u4', createdAt: ago(20), closes: ['vanoorschot-dev/link-pilot#903'], gate: gate('success') })
   ])
   inp.snapshot.repos[1].installs = [install(runbook)]
-  inp.snapshot.board = [card]
+  inp.snapshot.board = { cards: [card], inProgress: [] }
   const f = buildFeed('owner', inp)
   assert.deepEqual(f.waiting, [
     // green only says the hand-off was written: the meta sends him to the verdicts
@@ -352,7 +352,8 @@ test('every kind of next step, with its button and link', () => {
     // the link from the hand-off, not rebuilt: with its title and Closes
     { kind: 'open', title: 'Open the pull request for link-pilot#901 — Make a PR', meta: 'handed off, no pull request yet', at: ago(50), url: compare.url, action: 'Open PR' },
     { kind: 'answer', title: 'Answer link-pilot#902 — Which port should the service use?', meta: 'A question', at: ago(40), url: 'c2', action: 'Answer' },
-    { kind: 'install', title: 'Desktop session: install link-pilot#905 — Example install', meta: 'install it on the VM, then post your report', at: ago(25), url: runbook, action: 'Runbook' },
+    // the row says what ends it
+    { kind: 'install', title: 'Desktop session: install link-pilot#905 — Example install', meta: 'install it on the VM, then post your report starting with "Installed" on link-pilot#905', at: ago(25), url: runbook, action: 'Runbook' },
     { kind: 'drag', title: 'Drag link-pilot#906 to Ready — Example card', meta: 'top of Backlog, nothing open blocks it', at: ago(15), url: card.boardUrl, action: 'Board' }
   ])
   // The drag row is a suggestion: it isn't counted as waiting.
@@ -370,7 +371,7 @@ test('every kind of next step, with its button and link', () => {
 
 test('only Backlog cards to drag: shown, but nothing counts as waiting', () => {
   const inp = waitingInput([])
-  inp.snapshot.board = [card, { ...card, number: 907, at: ago(5) }]
+  inp.snapshot.board = { cards: [card, { ...card, number: 907, at: ago(5) }], inProgress: [] }
   const f = buildFeed('owner', inp)
   assert.deepEqual(f.waiting.map((w) => w.kind), ['drag', 'drag'])
   assert.equal(f.stats.waiting, 0)
@@ -385,8 +386,72 @@ test('no link in the hand-off or no runbook step: the row has no button', () => 
   const f = buildFeed('owner', inp)
   assert.deepEqual(f.waiting.map((w) => [w.kind, w.meta, w.url, w.action]), [
     ['open', 'handed off, but the hand-off has no link to open the pull request', null, null],
-    ['install', 'no runbook step named in the hand-off', null, null]
+    ['install', 'no runbook step named in the hand-off; when installed, post your report starting with "Installed" on link-pilot#905', null, null]
   ])
+})
+
+test('two installs for the same runbook file: one row naming both issues', () => {
+  const inp = waitingInput([])
+  inp.snapshot.repos[1].installs = [install(runbook, { number: 904, url: 'u4', mergedAt: ago(90) }), install(`${runbook.split('#')[0]}#step-4`, { number: 905, title: 'Newer install' })]
+  const f = buildFeed('owner', inp)
+  assert.deepEqual(f.waiting.map((w) => [w.title, w.meta, w.url]), [[
+    'Desktop session: install link-pilot#905 and link-pilot#904 — Newer install',
+    'install it on the VM, then post your report starting with "Installed" on link-pilot#905 and link-pilot#904',
+    `${runbook.split('#')[0]}#step-4`
+  ]])
+  assert.deepEqual(f.held, [])
+})
+
+test('what has to wait is under the Secretary, in the owner feed only', () => {
+  const inp = waitingInput([
+    conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, compare, blockedBy: [{ fullName: 'vanoorschot-dev/webserver', number: 940 }] })
+  ])
+  inp.snapshot.repos[1].installs = [
+    install(runbook, { number: 904, url: 'u4', mergedAt: ago(90) }),
+    install('https://github.com/vanoorschot-dev/link-pilot/blob/master/docs/other.md', { number: 905, url: 'u5' })
+  ]
+  const f = buildFeed('owner', inp)
+  assert.deepEqual(f.waiting.map((w) => w.title), ['Desktop session: install link-pilot#904 — Example install'])
+  // longest waiting first
+  assert.deepEqual(f.held, [
+    { text: 'open the pull request for link-pilot#901: blocked by webserver#940', at: ago(50), url: 'u901' },
+    { text: 'install link-pilot#905: waits for link-pilot#904 to be installed first', at: ago(25), url: 'u5' }
+  ])
+  assert.equal(f.stats.waiting, 1)
+  const pub = buildFeed('public', inp)
+  assert.deepEqual(pub.held, [])
+  assert.equal(pub.stats.waiting, 1)
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
+  assert.doesNotMatch(JSON.stringify(pub), /link-pilot|webserver|blocked|installed first/)
+})
+
+test("a hand-off's current step: its own words, its link, and which step it is", () => {
+  const prStep = 'https://github.com/SebastiaanvanOorschot/HobbyHub/pull/913'
+  const steps = { count: 3, current: { number: 2, text: 'Merge HobbyHub#913 first', url: prStep } }
+  const inp = waitingInput([conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, compare, steps })])
+  const f = buildFeed('owner', inp)
+  assert.deepEqual(f.waiting, [
+    { kind: 'step', title: 'Merge HobbyHub#913 first', meta: 'step 2 of 3 in the hand-off on link-pilot#901 — Make a PR', at: ago(50), url: prStep, action: 'Open' }
+  ])
+  assert.equal(f.stats.waiting, 1)
+  // a step without a safe link: its words, no button
+  const bare = waitingInput([conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, steps: { count: 1, current: { number: 1, text: 'Look at the page', url: null } } })])
+  assert.deepEqual(buildFeed('owner', bare).waiting.map((w) => [w.title, w.url, w.action]), [['Look at the page', null, null]])
+  // held: under the Secretary
+  const held = waitingInput([conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, steps, blockedBy: [{ fullName: 'vanoorschot-dev/link-pilot', number: 940 }] })])
+  assert.deepEqual(buildFeed('owner', held).held.map((h) => h.text), ['step 2 of 3 on link-pilot#901: blocked by link-pilot#940'])
+  const closed = waitingInput([conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, steps: { count: 3, current: { ...steps.current, waitsFor: 'closed without merging' } } })])
+  assert.deepEqual(buildFeed('owner', closed).waiting, [])
+  assert.deepEqual(buildFeed('owner', closed).held.map((h) => h.text), ['step 2 of 3 on link-pilot#901: closed without merging'])
+  assert.deepEqual(buildFeed('public', closed).held, [])
+
+  // The public feed only counts: no step text, no links.
+  const pub = buildFeed('public', inp)
+  assert.deepEqual(pub.waiting, [])
+  assert.deepEqual(pub.held, [])
+  assert.equal(pub.stats.waiting, 1)
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
+  assert.doesNotMatch(JSON.stringify(pub), /HobbyHub#913|pull\/913|Merge HobbyHub|step 2|link-pilot/)
 })
 
 test('a green draft says to mark it ready first', () => {

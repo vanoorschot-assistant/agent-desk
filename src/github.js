@@ -199,6 +199,10 @@ const BODY_SEARCHED = 10000
 const searchable = (body) => String(body ?? '').slice(0, BODY_SEARCHED)
 // GitHub's closing keywords, with "#12", "owner/name#12" or an issue URL.
 const CLOSES = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/issues\/|(?:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+))?#)(\d+)/gi
+// The review gate's own pattern (CLOSES in its script, copied as is): a
+// keyword, whitespace, then a same-repo "#12". Its first match is the issue
+// the gate reads; "Closes: #12" and "owner/name#12" don't match it.
+const GATE_CLOSES = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b/i
 
 // "owner/name#12", lower case: how issues and pull requests are matched
 // across repos.
@@ -245,14 +249,22 @@ const PLAIN_QUERY = /^\?[A-Za-z0-9_.~%+=&-]*$/
 // Docs: https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/proposing-changes-to-your-work-with-pull-requests/using-query-parameters-to-create-a-pull-request
 const OPEN_KEYS = new Set(['quick_pull', 'title', 'body'])
 
-// Whether a query holds only OPEN_KEYS, each at most once, and the first
-// closing reference in its decoded body is issue `number` of this repo: the
-// one the review gate will read.
+// Whether a query (empty, or from its "?") is plain and holds only
+// OPEN_KEYS, each at most once.
+function onlyOpenKeys(query) {
+  if (query && !PLAIN_QUERY.test(query)) return false
+  const keys = [...new URLSearchParams(query).keys()]
+  return keys.every((k) => OPEN_KEYS.has(k)) && new Set(keys).size === keys.length
+}
+
+// Whether a query holds only OPEN_KEYS, each at most once, and its decoded
+// body closes issue `number` of this repo first: as the review gate reads it
+// (its own pattern), and as GitHub reads it (any closing reference).
 function opensThisIssue(query, repo, number) {
-  const params = new URLSearchParams(query)
-  const keys = [...params.keys()]
-  if (keys.some((k) => !OPEN_KEYS.has(k)) || new Set(keys).size !== keys.length) return false
-  return closedBy(params.get('body'), repo)[0] === itemKey(repo.fullName, number)
+  if (!onlyOpenKeys(query)) return false
+  const body = new URLSearchParams(query).get('body') ?? ''
+  if (Number(body.match(GATE_CLOSES)?.[1]) !== number) return false
+  return closedBy(body, repo)[0] === itemKey(repo.fullName, number)
 }
 
 // The link the Secretary gave to open the pull request for issue `number`,
@@ -270,7 +282,7 @@ export function openLinkIn(body, repo, botLogin, number) {
   const q = link.indexOf('?')
   const [path, query] = q < 0 ? [link, ''] : [link.slice(0, q), link.slice(q)]
   const compare = compareLinkIn(path, repo, botLogin)
-  if (!compare || compare.url !== path || !PLAIN_QUERY.test(query) || !opensThisIssue(query, repo, number)) return null
+  if (!compare || compare.url !== path || !opensThisIssue(query, repo, number)) return null
   if (new URL(link).href !== link) return null
   return { url: link, head: compare.head }
 }
@@ -281,6 +293,142 @@ export function openLinkIn(body, repo, botLogin, number) {
 function handOffCompare(body, repo, botLogin, number) {
   if (!ANY_COMPARE_LINK.test(searchable(body))) return null
   return openLinkIn(body, repo, botLogin, number) ?? { url: null, head: null }
+}
+
+// A hand-off may list Sebastiaan's steps, in order: a line that is exactly
+// "Your steps:", then lines "1. <action>: <link>", "2. …". The block ends at
+// the first line that isn't the next number. The link is the last word of
+// the line. The last such heading counts: the text above may quote it.
+const STEPS_HEADING = 'Your steps:'
+// Only the number is matched here; the rest is trimmed in code, so a long
+// line of spaces can't make the search slow.
+const STEP_LINE = /^(\d+)\.[ \t](.*)$/
+// Where a step's link may point: the org's repos and Sebastiaan's own.
+const stepOwners = (config) => [COMPARE_OWNER, config.ownerLogin]
+
+// The steps of the hand-off on `issue` (`{ repo, number }`) as
+// `[{ text, url }]`, or null without a block. A step's `url` is null when
+// its link is missing or doesn't pass stepLink.
+export function stepsIn(body, config, issue) {
+  const lines = searchable(body).split('\n').map((l) => l.replace(/\r$/, ''))
+  const at = lines.lastIndexOf(STEPS_HEADING)
+  if (at < 0) return null
+  const steps = []
+  for (const line of lines.slice(at + 1)) {
+    const m = line.match(STEP_LINE)
+    if (!m || Number(m[1]) !== steps.length + 1) break
+    steps.push(stepOf(m[2].trim(), config, issue))
+  }
+  return steps.length ? steps : null
+}
+
+// One step line without its number: the words before the link, as written
+// (without the ":" before the link), and the link if it is a safe one.
+function stepOf(rest, config, issue) {
+  const last = rest.split(/\s+/).at(-1)
+  const link = last.replace(/^<(.*)>$/, '$1')
+  if (!link.startsWith('https://')) return { text: cutTo(rest, LINE_LENGTH), url: null }
+  const words = rest.slice(0, rest.length - last.length).trim().replace(/:$/, '')
+  return { text: cutTo(words || rest, LINE_LENGTH), url: stepLink(link, config, issue) }
+}
+
+// A step's link as a button, or null: only github.com under the org or
+// Sebastiaan's account, as a browser would keep it (no "." or ".."
+// segments, encoded or not), without a user name, password or port, and
+// without a query. A compare page is the exception: it may fill in only the
+// title and description, must compare a branch of the bot in one of the
+// org's repos, and passes compareStepOk for the hand-off's `issue`.
+export function stepLink(link, config, issue) {
+  if (!URL.canParse(link)) return null
+  const url = new URL(link)
+  if (url.href !== link || url.protocol !== 'https:' || url.hostname !== 'github.com' || url.username || url.password || url.port) return null
+  // "/<owner>/…", or "/orgs/<org>/…" (the org's board)
+  const [, first, second] = url.pathname.split('/')
+  const owner = first === 'orgs' ? second : first
+  if (!stepOwners(config).some((o) => sameLogin(owner, o))) return null
+  const q = link.indexOf('?')
+  if (!isCompare(url)) return q < 0 ? link : null
+  const [path, query] = q < 0 ? [link, ''] : [link.slice(0, q), link.slice(q)]
+  return compareOf(url, config)?.url === path && compareStepOk(url, query, issue) ? link : null
+}
+
+// What a compare step's description may close. In the hand-off's own repo:
+// exactly as the open row's link, so it closes this issue first, for the
+// gate and for GitHub. In another repo: nothing at all, by GitHub's reading
+// or the gate's, so the new pull request can't close or be gated on an
+// issue nobody named.
+function compareStepOk(url, query, { repo, number }) {
+  const [, owner, name] = url.pathname.split('/')
+  if (`${owner}/${name}`.toLowerCase() === repo.fullName.toLowerCase()) return opensThisIssue(query, repo, number)
+  if (!onlyOpenKeys(query)) return false
+  const body = new URLSearchParams(query).get('body') ?? ''
+  return closedBy(body, { fullName: `${owner}/${name}` }).length === 0 && !GATE_CLOSES.test(body)
+}
+
+// "/owner/name/compare/…": GitHub's page to open a pull request.
+const isCompare = (url) => url.pathname.split('/')[3] === 'compare'
+// compareLinkIn for the repo the link itself names.
+function compareOf(url, config) {
+  const [, owner, name] = url.pathname.split('/')
+  return compareLinkIn(`${url.origin}${url.pathname}`, { owner, name }, config.assistantLogin)
+}
+
+// "owner/name/pull/12", also with a tab such as "/files" or an anchor.
+const PULL_PATH = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:\/|$)/
+
+// Whether GitHub shows a step as done: a pull request link once that pull
+// request is merged; a compare link once an open or merged pull request
+// exists for its branch. Any other step can't be checked, so it is never
+// done here.
+//
+// `waitsFor` says why a step that isn't done can't be done now: a pull
+// request closed without merging (there is nothing left to merge), or one in
+// a repo with the review gate whose gate isn't green yet (read as for the
+// merge row). The step is then held under the Secretary.
+//
+// A failed read counts as not done: the step stays the current one rather
+// than the desk skipping it.
+const NOT_DONE = { done: false, waitsFor: null }
+async function stepState(gh, step, config) {
+  if (!step.url) return NOT_DONE
+  const url = new URL(step.url)
+  try {
+    const pull = url.pathname.match(PULL_PATH)
+    if (pull) return await pullStepState(gh, pull.slice(1), config)
+    if (isCompare(url)) {
+      const [, owner, name] = url.pathname.split('/')
+      const { head } = compareOf(url, config)
+      const found = await gh.get(`/repos/${owner}/${name}/pulls?head=${encodeURIComponent(head)}&state=all&per_page=100`, owner)
+      return { done: found.some((pr) => pr.state === 'open' || pr.merged_at), waitsFor: null }
+    }
+  } catch {
+    return NOT_DONE
+  }
+  return NOT_DONE
+}
+
+// stepState for a link to pull request `number` of `owner/name`.
+async function pullStepState(gh, [owner, name, number], config) {
+  const pr = await gh.get(`/repos/${owner}/${name}/pulls/${number}`, owner)
+  if (pr.merged_at) return { done: true, waitsFor: null }
+  if (pr.state === 'closed') return { done: false, waitsFor: 'closed without merging' }
+  if (!gateRuns(`${owner}/${name}`, config)) return NOT_DONE
+  const gate = await readGate(gh, `/repos/${owner}/${name}`, owner, pr.head?.sha)
+  return { done: false, waitsFor: gate.state === 'success' ? null : `review-gate not green yet (${gate.reason || gate.state})` }
+}
+
+// The step of the hand-off on `issue` to show now: `{ count, current }`, with `current`
+// the first step that isn't done (`{ number, text, url, waitsFor }`), or
+// null when GitHub shows every step done. Null without a block. Steps are
+// checked in order and only up to the first one that isn't done.
+async function currentStep(gh, body, config, issue) {
+  const steps = stepsIn(body, config, issue)
+  if (!steps) return null
+  for (const [i, step] of steps.entries()) {
+    const { done, waitsFor } = await stepState(gh, step, config)
+    if (!done) return { count: steps.length, current: { number: i + 1, ...step, waitsFor } }
+  }
+  return { count: steps.length, current: null }
 }
 
 // "Install: <link>" on a line of its own: the runbook step for a change that
@@ -363,6 +511,23 @@ async function readGate(gh, base, owner, sha) {
   }
 }
 
+// "owner/name" of an issue's repo, from its API address; '' without one.
+export const repoFromApiUrl = (apiUrl) => String(apiUrl ?? '').split('/repos/')[1] ?? ''
+
+// The open issues that block an issue ("blocked by"), as
+// `{ fullName, number }`. Needs the repository permission Issues: Read.
+// Docs: https://docs.github.com/rest/issues/issue-dependencies#list-dependencies-an-issue-is-blocked-by
+export async function openBlockers(gh, fullName, number) {
+  const [owner] = fullName.split('/')
+  const blockers = await gh.getAll(`/repos/${fullName}/issues/${number}/dependencies/blocked_by?per_page=100`, owner)
+  return blockers.filter((b) => b.state !== 'closed').map((b) => ({ fullName: repoFromApiUrl(b.repository_url) || fullName, number: b.number }))
+}
+
+// openBlockers for a step of Sebastiaan's, or null when GitHub doesn't
+// answer: the step is then held as unchecked, rather than shown as doable
+// or the whole repo failing to load.
+const blockersOrUnknown = (gh, fullName, number) => openBlockers(gh, fullName, number).catch(() => null)
+
 // Whether the review gate runs in a repo. Elsewhere a pull request never
 // gets a Merge row, whatever status it has.
 const gateRuns = (fullName, config) => config.gateRepos.some((r) => r.toLowerCase() === fullName.toLowerCase())
@@ -388,6 +553,11 @@ async function readConversation(gh, base, owner, item, repo, config, now) {
   // hand-off, the hand-off and its link are no longer the next step.
   const botComment = comments.filter((c) => sameLogin(c.user?.login, config.assistantLogin)).at(-1)
   const handedOff = Boolean(botComment) && isHandOff(botComment.body)
+  // A handed-off issue may still have to wait: for an open issue that blocks
+  // it, or for the steps in the hand-off that are done.
+  const [blockedBy, steps] = handedOff
+    ? await Promise.all([item.kind === 'issue' ? blockersOrUnknown(gh, repo.fullName, item.number) : [], currentStep(gh, botComment.body, config, { repo, number: item.number })])
+    : [[], null]
   return {
     ...item,
     labelAt: labelTime(events, config.waitingLabel),
@@ -395,6 +565,8 @@ async function readConversation(gh, base, owner, item, repo, config, now) {
     botFirstLine: botComment ? cutTo(firstLine(botComment.body), LINE_LENGTH) : null,
     handedOff,
     compare: handedOff ? handOffCompare(botComment.body, repo, config.assistantLogin, item.number) : null,
+    steps,
+    blockedBy,
     gate,
     ownerAnsweredAt: newest([
       ...comments.filter((c) => sameLogin(c.user?.login, config.ownerLogin)).map((c) => c.created_at),
@@ -439,24 +611,31 @@ const changeIsIn = (i) => i.state === 'closed' && (!i.pull_request || Boolean(i.
 
 // The items with the install label whose change is in: the install on the VM
 // comes after the merge, so an open one is not his step yet. The runbook step
-// is the "Install:" line in the bot's newest comment that has one.
-async function readInstalls(gh, base, owner, config, now) {
+// is the "Install:" line in the bot's newest comment that has one. An item
+// leaves this list when the label is gone, at the next read.
+async function readInstalls(gh, base, owner, repo, config, now) {
   const labelled = await gh.get(`${base}/issues?state=all&labels=${encodeURIComponent(config.installLabel)}&per_page=100`, owner)
   return Promise.all(
     labelled.filter(changeIsIn).map(async (i) => {
-      const [events, comments] = await Promise.all([
+      const [events, comments, blockedBy] = await Promise.all([
         gh.getNewest(`${base}/issues/${i.number}/events?per_page=100`, owner),
-        gh.getNewest(commentsPath(base, i.number, now), owner)
+        gh.getNewest(commentsPath(base, i.number, now), owner),
+        i.pull_request ? [] : blockersOrUnknown(gh, repo.fullName, i.number)
       ])
-      const withRunbook = comments.filter((c) => sameLogin(c.user?.login, config.assistantLogin) && runbookIn(c.body, config)).at(-1)
+      const byBot = comments.filter((c) => sameLogin(c.user?.login, config.assistantLogin))
+      const withRunbook = byBot.filter((c) => runbookIn(c.body, config)).at(-1)
       return {
         kind: i.pull_request ? 'pr' : 'issue',
         number: i.number,
         title: i.title,
         url: i.html_url,
         createdAt: i.created_at,
+        // When the change got in: the merge, or the close of the issue.
+        mergedAt: i.pull_request?.merged_at ?? i.closed_at ?? null,
         labelAt: labelTime(events, config.installLabel),
-        runbook: withRunbook ? runbookIn(withRunbook.body, config) : null
+        runbook: withRunbook ? runbookIn(withRunbook.body, config) : null,
+        handedOff: byBot.some((c) => isHandOff(c.body)),
+        blockedBy
       }
     })
   )
@@ -539,7 +718,7 @@ export async function readRepo(gh, fullName, config, now = Date.now()) {
   ].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
   const [conversations, installs] = await Promise.all([
     readConversations(gh, base, owner, repo, openPulls, config, now),
-    readInstalls(gh, base, owner, config, now)
+    readInstalls(gh, base, owner, repo, config, now)
   ])
 
   const mergedPrs = pulls.filter((pr) => pr.merged_at && Date.parse(pr.merged_at) >= now - 7 * DAY)

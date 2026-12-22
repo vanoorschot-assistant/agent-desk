@@ -12,6 +12,7 @@ const usage = { get: () => null }
 function fakeGh(state) {
   const gh = {
     getNewest: (path) => gh.get(path),
+    getAll: (path) => gh.get(path),
     get: async (path) => {
       state.calls?.push(path)
       if (state.fail && path.includes(state.fail)) throw new Error('boom')
@@ -299,7 +300,7 @@ test('the board gives cards to drag; when it cannot be read, none, logged once',
   await c.run(NOW)
   await c.run(NOW)
   assert.deepEqual(drags(), [])
-  assert.deepEqual(log.lines.filter((l) => l.includes('board')), ['agent-desk: board: GitHub /orgs/vanoorschot-dev/projectsV2/1/fields answered 403; no cards to drag until it can be read'])
+  assert.deepEqual(log.lines.filter((l) => l.includes('board')), ['agent-desk: board: GitHub /orgs/vanoorschot-dev/projectsV2/1/fields answered 403; no cards to drag, and no cards known to be In progress, until it can be read'])
 
   // Readable again: the cards are back, and a next failure is logged again.
   state.boardDown = false

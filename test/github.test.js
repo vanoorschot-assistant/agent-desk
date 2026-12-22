@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { closedBy, compareLinkIn, createGitHub, describeEvent, openLinkIn, readRepo, readThread, roleOf, runbookIn } from '../src/github.js'
+import { closedBy, compareLinkIn, createGitHub, describeEvent, openLinkIn, readRepo, readThread, roleOf, runbookIn, stepLink, stepsIn } from '../src/github.js'
 import { createEventStore } from '../src/events.js'
 import { assertNoPrivateNames, buildFeed } from '../src/feed.js'
 import { nextSteps } from '../src/waiting.js'
@@ -10,6 +10,8 @@ const cfg = testConfig({ githubTokens: { 'vanoorschot-dev': 'tok-org' } })
 const BOT = cfg.assistantLogin
 const priv = { fullName: 'vanoorschot-dev/link-pilot', owner: 'vanoorschot-dev', name: 'link-pilot', private: true }
 const pub = { fullName: 'SebastiaanvanOorschot/HobbyHub', owner: 'SebastiaanvanOorschot', name: 'HobbyHub', private: false }
+// The issue a steps block's hand-off is on.
+const ON_905 = { repo: priv, number: 905 }
 
 test('roles', () => {
   assert.equal(roleOf('vanoorschot-assistant', cfg), 'assistant')
@@ -162,7 +164,7 @@ function fakeGh(routes) {
     for (const [prefix, data] of routes) if (path.startsWith(prefix)) return typeof data === 'function' ? data(path) : data
     throw new Error(`unexpected ${path}`)
   }
-  return { get, getNewest: get }
+  return { get, getNewest: get, getAll: get }
 }
 
 test('reads a private repo: tasks, merged work, PA commits, the runner', async () => {
@@ -228,6 +230,9 @@ test('reads a private repo: tasks, merged work, PA commits, the runner', async (
     botFirstLine: 'Started.',
     handedOff: false,
     compare: null,
+    // no hand-off: no steps, and what blocks it isn't read
+    steps: null,
+    blockedBy: [],
     gate: null,
     ownerAnsweredAt: ago(20),
     fromTeam: false,
@@ -302,10 +307,12 @@ test('getNewest reads the last page of a list through the Link header', async ()
 // comments and events, as readRepo reads them.
 // `alsoLabelled`: more entries of the labelled list; `calls` collects every
 // path read; `installs`: the list with the install label; `statuses`: what
-// the list of a head commit's statuses answers; `config`: the desk's settings.
-async function readOneIssue({ comments = [], events = [], pulls = [], alsoLabelled = [], calls = [], installs = [], statuses = () => [], config = cfg }) {
+// the list of a head commit's statuses answers; `config`: the desk's settings;
+// `routes`: more answers, tried first.
+async function readOneIssue({ comments = [], events = [], pulls = [], alsoLabelled = [], calls = [], installs = [], statuses = () => [], config = cfg, routes = [] }) {
   const base = '/repos/vanoorschot-dev/link-pilot'
   const gh = fakeGh([
+    ...routes,
     [`${base}/issues?state=open&labels=needs-sebastiaan`, [{ number: 905, title: 'Q', html_url: 'u905', created_at: ago(300) }, ...alsoLabelled]],
     [`${base}/issues?state=all&labels=needs-install`, installs],
     [`${base}/issues/905/events`, events],
@@ -322,7 +329,7 @@ async function readOneIssue({ comments = [], events = [], pulls = [], alsoLabell
     calls.push(path)
     return read(path, owner)
   }
-  return readRepo({ get: logged(gh.get), getNewest: logged(gh.getNewest) }, 'vanoorschot-dev/link-pilot', config, NOW)
+  return readRepo({ get: logged(gh.get), getNewest: logged(gh.getNewest), getAll: logged(gh.getAll) }, 'vanoorschot-dev/link-pilot', config, NOW)
 }
 const goodLink = 'https://github.com/vanoorschot-dev/link-pilot/compare/master...vanoorschot-assistant:link-pilot:b1?quick_pull=1&title=Example+task&body=Closes+%23905'
 const READY = `READY TO MERGE: ${'a'.repeat(40)} · reviewer APPROVE · security NO BLOCKERS`
@@ -404,7 +411,7 @@ test('the link to open the pull request may only fill in the title and a descrip
   // the hand-off's own link, also with the keys in another order or a spelled-out keyword
   assert.deepEqual(at('?quick_pull=1&title=Example+task&body=Closes+%23905'), { url: goodLink, head: 'vanoorschot-assistant:b1' })
   assert.notEqual(at('?body=Fixes+%23905&title=Example+task'), null)
-  assert.notEqual(at('?body=resolved+vanoorschot-dev%2Flink-pilot%23905'), null)
+  assert.notEqual(at('?body=resolved+%23905'), null)
   // another key: it would set more than the title and description
   assert.equal(at('?quick_pull=1&title=Example+task&body=Closes+%23905&labels=secretary'), null)
   assert.equal(at('?quick_pull=1&template=x.md&body=Closes+%23905'), null)
@@ -418,6 +425,25 @@ test('the link to open the pull request may only fill in the title and a descrip
   assert.equal(at('?quick_pull=1&title=Example+task&body=See+%23905'), null)
   assert.equal(at('?quick_pull=1&title=Example+task'), null)
   assert.equal(at(''), null)
+})
+
+test('the link to open the pull request: the review gate must read this issue too', () => {
+  const repo = { fullName: 'vanoorschot-dev/link-pilot', owner: 'vanoorschot-dev', name: 'link-pilot', private: true }
+  const bare = goodLink.split('?')[0]
+  const at = (query) => openLinkIn(`${READY}\nOpen the pull request here\n${bare}${query}`, repo, BOT, 905)
+  // GitHub would close #905 first, but the gate's pattern skips "Closes:" and
+  // reads #999; as the issue writes it, and with the colon encoded (a bare ":"
+  // already fails the plain-query check)
+  assert.equal(at('?quick_pull=1&title=Example+task&body=Closes:+%23905%0ACloses+%23999'), null)
+  assert.equal(at('?quick_pull=1&title=Example+task&body=Closes%3A+%23905%0ACloses+%23999'), null)
+  assert.notEqual(at('?quick_pull=1&title=Example+task&body=Closes%3A+%23905%0ACloses+%23905'), null)
+  // "owner/name#905" closes it for GitHub, but the gate finds no reference at all
+  assert.equal(at('?quick_pull=1&body=Closes+vanoorschot-dev%2Flink-pilot%23905'), null)
+  assert.equal(at('?quick_pull=1&body=Closes+https%3A%2F%2Fgithub.com%2Fvanoorschot-dev%2Flink-pilot%2Fissues%2F905'), null)
+  // both read #905 first
+  assert.notEqual(at('?quick_pull=1&body=Closes+%23905%0ACloses+%23999'), null)
+  // the gate reads #905 first, GitHub reads another repo's issue first: still no button
+  assert.equal(at('?quick_pull=1&body=Closes+vanoorschot-dev%2Fwebserver%23901%0ACloses+%23905'), null)
 })
 
 test('the runbook step: an "Install:" line with a file on the default branch of a watched repo', () => {
@@ -470,8 +496,201 @@ test('long runs of empty lines or spaces do not make the hand-off search slow', 
     const body = `Open the pull request here${filler.repeat(5000)}Install:${filler.repeat(5000)}x`
     assert.equal(runbookIn(body, cfg), null)
     assert.equal(openLinkIn(body, repo, BOT, 905), null)
+    assert.equal(stepsIn(`Your steps:\n1. a${filler.repeat(5000)}`, cfg, ON_905)?.[0].url ?? null, null)
   }
   assert.ok(performance.now() - start < 100)
+})
+
+// The steps block of a hand-off, as the Secretary writes it.
+const PR_STEP = 'https://github.com/SebastiaanvanOorschot/HobbyHub/pull/913'
+const PAGE_STEP = 'https://github.com/vanoorschot-dev/link-pilot/blob/master/docs/page.md'
+const withSteps = (...steps) => `${READY}\n\n**What changed:** an example.\n\nYour steps:\n${steps.map((s, i) => `${i + 1}. ${s}`).join('\n')}\n\nMore text.`
+
+test('the steps block: numbered lines below "Your steps:", each with its words and link', () => {
+  assert.deepEqual(stepsIn(withSteps(`Look at the page first: ${PAGE_STEP}`, `Merge HobbyHub#913: ${PR_STEP}`, `Open the pull request here: ${goodLink}`), cfg, ON_905), [
+    { text: 'Look at the page first', url: PAGE_STEP },
+    { text: 'Merge HobbyHub#913', url: PR_STEP },
+    { text: 'Open the pull request here', url: goodLink }
+  ])
+  // "\r\n" line ends, a link in angle brackets, no link at all
+  assert.deepEqual(stepsIn(`Your steps:\r\n1. Merge it: <${PR_STEP}>\r\n2. Tell nobody\r\n`, cfg, ON_905), [
+    { text: 'Merge it', url: PR_STEP },
+    { text: 'Tell nobody', url: null }
+  ])
+  // the block ends at the first line that isn't the next number
+  assert.deepEqual(stepsIn(`Your steps:\n1. One: ${PR_STEP}\n3. Three: ${PR_STEP}\n2. Two: ${PR_STEP}`, cfg, ON_905).length, 1)
+  assert.deepEqual(stepsIn(`Your steps:\n\n1. One: ${PR_STEP}`, cfg, ON_905), null)
+  // the heading must be the whole line; the last one counts
+  assert.equal(stepsIn(`**Your steps:**\n1. One: ${PR_STEP}`, cfg, ON_905), null)
+  assert.equal(stepsIn(`Your steps: below\n1. One: ${PR_STEP}`, cfg, ON_905), null)
+  assert.deepEqual(stepsIn(`Your steps:\n1. Quoted: ${PAGE_STEP}\n\nYour steps:\n1. Real: ${PR_STEP}`, cfg, ON_905), [{ text: 'Real', url: PR_STEP }])
+  assert.equal(stepsIn(READY, cfg, ON_905), null)
+  assert.equal(stepsIn(null, cfg, ON_905), null)
+})
+
+test('a step link becomes a button only on github.com under the org or his own account', () => {
+  const ok = [
+    PR_STEP,
+    PAGE_STEP,
+    'https://github.com/vanoorschot-dev/link-pilot/pull/905/files',
+    'https://github.com/vanoorschot-dev/link-pilot/issues/905#issuecomment-1',
+    'https://github.com/orgs/vanoorschot-dev/projects/1',
+    goodLink
+  ]
+  for (const link of ok) assert.equal(stepLink(link, cfg, ON_905), link, link)
+  const rejected = [
+    'https://github.com/orgs/stranger/projects/1',
+    'http://github.com/vanoorschot-dev/link-pilot/pull/905',
+    'https://evil.test/vanoorschot-dev/link-pilot/pull/905',
+    'https://github.com.evil.test/vanoorschot-dev/link-pilot/pull/905',
+    'https://user@github.com/vanoorschot-dev/link-pilot/pull/905',
+    'https://user:pw@github.com/vanoorschot-dev/link-pilot/pull/905',
+    'https://github.com:8443/vanoorschot-dev/link-pilot/pull/905',
+    'https://github.com:443/vanoorschot-dev/link-pilot/pull/905',
+    'https://GitHub.com/vanoorschot-dev/link-pilot/pull/905',
+    'https://github.com/stranger/link-pilot/pull/905',
+    'https://github.com/vanoorschot-dev-x/link-pilot/pull/905',
+    'https://github.com/vanoorschot-dev/x/../../stranger/y',
+    'https://github.com/vanoorschot-dev/link-pilot/%2e%2e/%2e%2e/stranger/y',
+    // a query, except a compare page's own keys
+    'https://github.com/vanoorschot-dev/link-pilot/pull/905?diff=split',
+    `${goodLink}&labels=secretary`,
+    'https://github.com/vanoorschot-dev/link-pilot/compare/master...stranger:link-pilot:b1?quick_pull=1',
+    'https://github.com/SebastiaanvanOorschot/HobbyHub/compare/master...vanoorschot-assistant:HobbyHub:b1',
+    'not a link'
+  ]
+  for (const link of rejected) assert.equal(stepLink(link, cfg, ON_905), null, link)
+  // a compare page of the org's repos, also another repo than the hand-off's
+  assert.equal(stepLink('https://github.com/vanoorschot-dev/agent-desk/compare/master...vanoorschot-assistant:agent-desk:b2', cfg, ON_905), 'https://github.com/vanoorschot-dev/agent-desk/compare/master...vanoorschot-assistant:agent-desk:b2')
+  // an unsafe link: the step keeps its words, without a button
+  assert.deepEqual(stepsIn('Your steps:\n1. Have a look: https://evil.test/x', cfg, ON_905), [{ text: 'Have a look', url: null }])
+})
+
+test('a compare step closes only what the open row would: this issue in its own repo, nothing elsewhere', () => {
+  const own = goodLink.split('?')[0]
+  const other = 'https://github.com/vanoorschot-dev/agent-desk/compare/master...vanoorschot-assistant:agent-desk:b2'
+  // the hand-off's own link in its own repo: a button
+  assert.equal(stepLink(goodLink, cfg, ON_905), goodLink)
+  // its own repo, but closing another issue, or nothing, or only for GitHub
+  for (const query of ['?quick_pull=1&body=Closes+%23999', '?quick_pull=1&title=Example+task', '', '?quick_pull=1&body=Closes%3A+%23905%0ACloses+%23999']) {
+    assert.equal(stepLink(`${own}${query}`, cfg, ON_905), null, query)
+  }
+  // another repo: no closing reference at all, by GitHub's reading or the gate's
+  assert.equal(stepLink(`${other}?quick_pull=1&title=Example+task&body=Example+change`, cfg, ON_905), `${other}?quick_pull=1&title=Example+task&body=Example+change`)
+  for (const body of ['Closes+%23905', 'Fixes+%23901', 'Closes%3A+%23905', 'Closes:+%23905', 'resolves+vanoorschot-dev%2Flink-pilot%23905', 'See+it.%0ACloses+https%3A%2F%2Fgithub.com%2Fvanoorschot-dev%2Flink-pilot%2Fissues%2F905']) {
+    assert.equal(stepLink(`${other}?quick_pull=1&body=${body}`, cfg, ON_905), null, body)
+  }
+  // in a steps block: the words stay, without a button
+  assert.deepEqual(stepsIn(`Your steps:\n1. Open it: ${own}?quick_pull=1&body=Closes+%23999`, cfg, ON_905), [{ text: 'Open it', url: null }])
+})
+
+// readOneIssue's issue #905 handed off with these steps, and GitHub's
+// answers for the pull requests the steps name: `pulls` per "name/number",
+// `heads` per compare branch, `statuses` for link-pilot's head commits
+// (link-pilot has the review gate in these settings, HobbyHub doesn't).
+function readWithSteps(steps, { pulls = {}, heads = {}, statuses = () => [], blockedBy = [], calls = [] } = {}) {
+  const pull = (path) => {
+    calls.push(path)
+    const pr = pulls[path.split('/').slice(-3).filter((p) => p !== 'pulls').join('/')]
+    if (!pr) throw new Error('GitHub answered 404')
+    return pr
+  }
+  const base = '/repos/vanoorschot-dev/link-pilot'
+  return readOneIssue({
+    comments: [byBot(withSteps(...steps), 10, 'c1')],
+    statuses,
+    routes: [
+      [`${base}/pulls?head=`, (path) => {
+        calls.push(path)
+        return heads[decodeURIComponent(path.match(/head=([^&]+)/)[1])] ?? []
+      }],
+      [`${base}/pulls/9`, pull],
+      [`${base}/issues/905/dependencies/blocked_by`, blockedBy],
+      ['/repos/SebastiaanvanOorschot/HobbyHub/pulls/', pull]
+    ]
+  })
+}
+const merged = { state: 'closed', merged_at: ago(5) }
+
+test('the current step is the first one GitHub does not show as done', async () => {
+  const steps = [`Merge HobbyHub#913: ${PR_STEP}`, `Open the pull request here: ${goodLink}`, `Look at the page: ${PAGE_STEP}`]
+  const calls = []
+  // nothing done yet: step 1, and step 2 is not even checked
+  const first = await readWithSteps(steps, { pulls: { 'HobbyHub/913': { state: 'open' } }, calls })
+  assert.deepEqual(first.conversations[0].steps, { count: 3, current: { number: 1, text: 'Merge HobbyHub#913', url: PR_STEP, waitsFor: null } })
+  assert.deepEqual(calls, ['/repos/SebastiaanvanOorschot/HobbyHub/pulls/913'])
+  // merged: step 2, until an open or merged pull request exists for the compare link's branch
+  const second = await readWithSteps(steps, { pulls: { 'HobbyHub/913': merged } })
+  assert.equal(second.conversations[0].steps.current.number, 2)
+  // the pull request is open: step 3, which GitHub can't check, so it stays
+  const third = await readWithSteps(steps, { pulls: { 'HobbyHub/913': merged }, heads: { 'vanoorschot-assistant:b1': [{ number: 920, state: 'open', merged_at: null }] } })
+  assert.deepEqual(third.conversations[0].steps.current, { number: 3, text: 'Look at the page', url: PAGE_STEP, waitsFor: null })
+  // a pull request GitHub doesn't show: not done, never skipped
+  const unread = await readWithSteps(steps, { pulls: {} })
+  assert.equal(unread.conversations[0].steps.current.number, 1)
+})
+
+test('a pull request closed without merging: its step is not done, and waits', async () => {
+  const steps = [`Merge HobbyHub#913: ${PR_STEP}`, `Look at the page: ${PAGE_STEP}`]
+  const r = await readWithSteps(steps, { pulls: { 'HobbyHub/913': { state: 'closed', merged_at: null } } })
+  assert.deepEqual(r.conversations[0].steps.current, { number: 1, text: 'Merge HobbyHub#913', url: PR_STEP, waitsFor: 'closed without merging' })
+})
+
+test('a compare step is done only once an open or merged pull request exists for its branch', async () => {
+  const steps = [`Open the pull request here: ${goodLink}`, `Look at the page: ${PAGE_STEP}`]
+  const at = async (found) => (await readWithSteps(steps, { heads: { 'vanoorschot-assistant:b1': found } })).conversations[0].steps.current.number
+  assert.equal(await at([]), 1)
+  // one closed without merging doesn't count; an open or merged one does
+  assert.equal(await at([{ number: 920, state: 'closed', merged_at: null }]), 1)
+  assert.equal(await at([{ number: 920, state: 'closed', merged_at: null }, { number: 921, state: 'open', merged_at: null }]), 2)
+  assert.equal(await at([{ number: 920, state: 'closed', merged_at: ago(3) }]), 2)
+})
+
+test("a pull request step in a repo with the review gate waits until the gate is green", async () => {
+  const step = 'https://github.com/vanoorschot-dev/link-pilot/pull/920'
+  const open = { state: 'open', merged_at: null, head: { sha: SHA } }
+  const read = async (statuses) => (await readWithSteps([`Merge link-pilot#920: ${step}`], { pulls: { 'link-pilot/920': open }, statuses })).conversations[0].steps.current.waitsFor
+  assert.equal(await read(() => [status('review-gate', 'success', 'handed off on #905 for bbbbbbb')]), null)
+  assert.equal(await read(() => [status('review-gate', 'failure', 'no hand-off yet')]), 'review-gate not green yet (no hand-off yet)')
+  assert.equal(await read(() => []), 'review-gate not green yet (no review-gate status yet)')
+  // set by someone other than the workflow: as missing, like the merge row
+  assert.equal(await read(() => [status('review-gate', 'success', 'looks fine', 'stranger')]), 'review-gate not green yet (no review-gate status yet)')
+  // HobbyHub has no gate here: an open pull request is simply the current step
+  const hobby = await readWithSteps([`Merge HobbyHub#913: ${PR_STEP}`], { pulls: { 'HobbyHub/913': { state: 'open', merged_at: null } } })
+  assert.equal(hobby.conversations[0].steps.current.waitsFor, null)
+})
+
+test('every step done, no block, or no hand-off', async () => {
+  const done = await readWithSteps([`Merge HobbyHub#913: ${PR_STEP}`], { pulls: { 'HobbyHub/913': merged } })
+  assert.deepEqual(done.conversations[0].steps, { count: 1, current: null })
+  const none = await readOneIssue({ comments: [byBot(handOffWith(goodLink))] })
+  assert.equal(none.conversations[0].steps, null)
+  // a question, even with a block in it, is no hand-off
+  const question = await readOneIssue({ comments: [byBot(`Which one?\n\nYour steps:\n1. Merge: ${PR_STEP}`)] })
+  assert.equal(question.conversations[0].steps, null)
+})
+
+test('a step whose link is not safe stays the current step, without a button, and is not read', async () => {
+  const calls = []
+  const r = await readWithSteps(['Merge it: https://github.com/stranger/x/pull/1', `Then: ${PR_STEP}`], { calls })
+  assert.deepEqual(r.conversations[0].steps.current, { number: 1, text: 'Merge it', url: null, waitsFor: null })
+  assert.deepEqual(calls, [])
+})
+
+test('a handed-off issue knows the open issues that block it', async () => {
+  const blockedBy = [
+    { number: 940, state: 'open', repository_url: 'https://api.github.com/repos/vanoorschot-dev/webserver' },
+    { number: 941, state: 'closed', repository_url: 'https://api.github.com/repos/vanoorschot-dev/link-pilot' }
+  ]
+  const r = await readWithSteps([`Merge HobbyHub#913: ${PR_STEP}`], { pulls: { 'HobbyHub/913': { state: 'open' } }, blockedBy })
+  assert.deepEqual(r.conversations[0].blockedBy, [{ fullName: 'vanoorschot-dev/webserver', number: 940 }])
+  // GitHub refuses the read: unknown (null), and the repo still loads
+  const refused = await readWithSteps([`Merge HobbyHub#913: ${PR_STEP}`], { pulls: { 'HobbyHub/913': { state: 'open' } }, blockedBy: () => { throw new Error('GitHub answered 403') } })
+  assert.equal(refused.conversations[0].blockedBy, null)
+  // a question: not read
+  const calls = []
+  await readOneIssue({ comments: [byBot('Which port?')], calls })
+  assert.equal(calls.some((p) => p.includes('/dependencies/')), false)
 })
 
 test('getAll follows the Link header to the next pages, only on the API host', async () => {
@@ -544,7 +763,7 @@ test('items with the install label whose change is in, with the runbook step fro
   const base = '/repos/vanoorschot-dev/link-pilot'
   const gh = fakeGh([
     [`${base}/issues?state=all&labels=needs-install`, [
-      { number: 931, state: 'closed', title: 'Example install', html_url: 'u931', created_at: ago(900) },
+      { number: 931, state: 'closed', title: 'Example install', html_url: 'u931', created_at: ago(900), closed_at: ago(65) },
       { number: 932, state: 'closed', title: 'Example change', html_url: 'u932', created_at: ago(800), pull_request: { merged_at: ago(40) } },
       // not in yet: an open issue (labelled at the hand-off, before the
       // merge), an open pull request, and one closed without a merge
@@ -566,9 +785,50 @@ test('items with the install label whose change is in, with the runbook step fro
   ])
   const r = await readRepo(gh, 'vanoorschot-dev/link-pilot', cfg, NOW)
   assert.deepEqual(r.installs, [
-    { kind: 'issue', number: 931, title: 'Example install', url: 'u931', createdAt: ago(900), labelAt: ago(60), runbook: step },
-    { kind: 'pr', number: 932, title: 'Example change', url: 'u932', createdAt: ago(800), labelAt: null, runbook: null }
+    { kind: 'issue', number: 931, title: 'Example install', url: 'u931', createdAt: ago(900), mergedAt: ago(65), labelAt: ago(60), runbook: step, handedOff: true, blockedBy: [] },
+    // the bot's comment is no hand-off
+    { kind: 'pr', number: 932, title: 'Example change', url: 'u932', createdAt: ago(800), mergedAt: ago(40), labelAt: null, runbook: null, handedOff: false, blockedBy: [] }
   ])
+})
+
+test('an install item leaves the list once its label is gone, at the next read', async () => {
+  const base = '/repos/vanoorschot-dev/link-pilot'
+  const state = { labelled: [{ number: 931, state: 'closed', title: 'Example install', html_url: 'u931', created_at: ago(900), closed_at: ago(65) }] }
+  const gh = fakeGh([
+    [`${base}/issues?state=all&labels=needs-install`, () => state.labelled],
+    [`${base}/issues?state=open&labels=needs-sebastiaan`, []],
+    [`${base}/`, []],
+    [base, { private: true }]
+  ])
+  assert.deepEqual((await readRepo(gh, 'vanoorschot-dev/link-pilot', cfg, NOW)).installs.map((i) => i.number), [931])
+  // the Secretary took the label off after his report
+  state.labelled = []
+  assert.deepEqual((await readRepo(gh, 'vanoorschot-dev/link-pilot', cfg, NOW)).installs, [])
+})
+
+test('an install item knows the open issues that block it; a pull request is not asked', async () => {
+  const base = '/repos/vanoorschot-dev/link-pilot'
+  const calls = []
+  const gh = fakeGh([
+    [`${base}/issues?state=all&labels=needs-install`, [
+      { number: 931, state: 'closed', title: 'Example install', html_url: 'u931', created_at: ago(900), closed_at: ago(65) },
+      { number: 932, state: 'closed', title: 'Example change', html_url: 'u932', created_at: ago(800), pull_request: { merged_at: ago(40) } }
+    ]],
+    [`${base}/issues/931/dependencies/blocked_by`, (path) => {
+      calls.push(path)
+      return [
+        { number: 940, state: 'open', repository_url: 'https://api.github.com/repos/vanoorschot-dev/webserver' },
+        { number: 941, state: 'closed', repository_url: 'https://api.github.com/repos/vanoorschot-dev/link-pilot' }
+      ]
+    }],
+    [`${base}/issues/932/dependencies`, () => { throw new Error('a pull request is not asked') }],
+    [`${base}/issues?state=open&labels=needs-sebastiaan`, []],
+    [`${base}/`, []],
+    [base, { private: true }]
+  ])
+  const r = await readRepo(gh, 'vanoorschot-dev/link-pilot', cfg, NOW)
+  assert.deepEqual(r.installs.map((i) => [i.number, i.blockedBy]), [[931, [{ fullName: 'vanoorschot-dev/webserver', number: 940 }]], [932, []]])
+  assert.equal(calls.length, 1)
 })
 
 test('a label event not on the last page of events leaves the label time unknown', async () => {

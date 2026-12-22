@@ -69,6 +69,7 @@ redacted or absent in the public feed.
 | `waiting` | `[{ kind, title, meta, at, url, action }]` | *owner*: Sebastiaan's next steps, at most 5; `[]` in the public feed. See "Your next step" below. (The field keeps its old name, so a page that draws `title`, `meta`, `url` and `action` keeps working.) |
 | `waitingNotShown` | number | *owner*: how many next steps are past the first 5; `0` in the public feed. `stats.waiting` is not the total: it leaves out `drag` rows. |
 | `fixing` | `[{ text, at, url }]` | *owner*: the Secretary's pull requests that can't be merged yet, oldest first; `[]` in the public feed. See "Your next step" below. |
+| `held` | `[{ text, at, url }]` | *owner*: steps that would be Sebastiaan's but have to wait, shown under the Secretary, longest waiting first; `[]` in the public feed. See "Your next step" below. |
 | `map.pillar` | `{ roles, sessions, working }` | `roles` as `stats.roles`. |
 | `map.agents` | `[{ id, name, note?, side: "left" \| "right", state, since, status, star? }]` | See "Agents" below. |
 | `map.flow` | `[id]` | The agent ids of the flow row, left to right: `me`, `assistant`, the subagent roles, `builder`. A new role appears here by itself. |
@@ -119,7 +120,8 @@ Secretary in the public feed.
 
 ### Your next step
 
-Each row is one action with at most one button. The rows come in this
+Each row is one action with at most one button, and only something
+Sebastiaan can do now, without waiting for anything. The rows come in this
 order, and within a kind longest waiting first (`drag` keeps the board's
 order):
 
@@ -127,12 +129,38 @@ order):
 |---|---|---|---|---|
 | `merge` | An open pull request by the bot or Sebastiaan, in a repo where the review gate runs, whose commit status `review-gate` on its head commit, set by `github-actions[bot]`, is `success`. `meta` says `review-gate green · check the verdicts on <repo>#<n> first`, with the issue of its first closing reference (the one the gate reads), or `the pull request` when it has none. A draft too: `meta` then also says to click Ready for review first. | `Merge PR` | `Merge` | the pull request |
 | `open` | An issue with the label whose newest bot comment is the hand-off (its first line starts with `READY TO MERGE:`), that hand-off has a compare link, and no pull request is open for it yet | `Open the pull request for` | `Open PR` | the link from the hand-off, exactly as written (see below) |
+| `step` | An issue with the label whose newest bot comment is the hand-off, and that hand-off has a `Your steps:` block (see below): its first step GitHub doesn't show as done. It takes the place of the issue's `open` or `merge` row. | the step's own words from the hand-off; `meta` is `step <n> of <count> in the hand-off on <repo>#<n> — <title>` | `Open` | the step's link (see below) |
 | `answer` | Anything with the label whose newest bot comment is not the hand-off | `Answer <repo>#<n> — <first line of that comment>` (the item's title when the bot has no comment); `meta` is the item's title | `Answer` | the bot's newest comment (the item if there is none) |
-| `install` | An issue with the label `needs-install` that is closed (the merge closed it), or a pull request with that label that is merged. An open one gives no row yet: the install comes after the merge. | `Desktop session: install` | `Runbook` | the runbook step from the bot (see below) |
+| `install` | An issue with the label `needs-install` that is closed (the merge closed it), or a pull request with that label that is merged. An open one gives no row yet: the install comes after the merge. Only one at a time (see below). `meta` says what ends the row: `… post your report starting with "Installed" on <repo>#<n>`. | `Desktop session: install <repo>#<n>` (`and <repo>#<n>` for each item it also covers) | `Runbook` | the runbook step from the bot (see below) |
 | `drag` | One of the top 2 cards in the board's Backlog column whose "blocked by" issues are all closed | `Drag <repo>#<n> to Ready` | `Board` | the board |
 
 A row without a link has `url` and `action` `null`: no button rather than a
 link the desk made up.
+
+- **Only what he can do now.** A `merge`, `open`, `step` or `install` row
+  that has to wait is not his: it goes on the Secretary's list `held`, as
+  `<what it would ask>: <why>`, for example
+  `open the pull request for HobbyHub#952: blocked by HobbyHub#950`. It
+  has to wait when:
+  - an open issue blocks it ("blocked by", GitHub's issue dependencies, on
+    the issue itself; for `merge`, on the labelled issues it closes):
+    `blocked by <repo>#<n>`; when GitHub doesn't answer that read:
+    `could not read what blocks it on GitHub`;
+  - its card (the issue's, or the pull request's) is In progress on the
+    board: `the Secretary is still working on it (card In progress)`. When
+    the board can't be read, no card is known to be In progress;
+  - for `install`: another install comes first (below), or the item has no
+    hand-off by the bot in the last 30 days of comments: `no hand-off yet`;
+  - for `step`: its pull request was closed without merging, or its review
+    gate isn't green yet (see "Your steps").
+
+  An `answer` row is never held: answering is what the Secretary waits for.
+- **One install at a time.** Items with `needs-install` whose runbook link
+  is the same file (the part before `#`) are one row, for the newest merged
+  one, naming the others. Of those rows only the one whose change got in
+  first (merged, or closed for an issue) is his; the others are `held` with
+  `waits for <repo>#<n> to be installed first`. A row goes away when the
+  Secretary takes `needs-install` off (after his report), at the next read.
 
 - **The gate decides which pull requests are shown**, not whether to merge:
   green only says the Secretary handed off this commit, so `meta` sends
@@ -159,10 +187,49 @@ link the desk made up.
   if the query has nothing but letters, digits and `_.~%+=&-`, only the
   keys `quick_pull`, `title` and `body`, each at most once (another key,
   such as `labels`, would set more than the title and description), and
-  only if the first closing reference (`Closes`, `Fixes`, `Resolves` and
-  their other forms, as GitHub reads them) in the decoded `body` is this
-  issue. Otherwise the `open` row has no button. A hand-off without any
-  compare link (the pull request already exists) gives no `open` row.
+  only if the decoded `body` closes this issue first in both ways it is
+  read: the review gate's own pattern (a keyword, whitespace, then `#<n>`
+  of the same repo; `Closes: #12` and `owner/repo#12` don't count for it)
+  must find this issue first, and so must GitHub's wider reading (`Closes`,
+  `Fixes`, `Resolves` and their other forms, also with `:`, `owner/repo#12`
+  or an issue URL). Otherwise the `open` row has no button. A hand-off
+  without any compare link (the pull request already exists) gives no
+  `open` row.
+- **Your steps.** A hand-off may list his steps, in the order to do them:
+  a line that is exactly `Your steps:`, then lines `1. <action>: <link>`,
+  `2. …`, numbered from 1 without gaps; the block ends at the first line
+  that isn't the next number. The link is the last word of a line
+  (`<…>` around it is allowed); the row's `title` is the words before it,
+  as written, without the `:`, cut at 160 characters. When the heading
+  appears twice, the last one counts. The row shows the first step that
+  GitHub doesn't show as done, never a later one:
+  - a link to a pull request (`…/pull/<n>`, also a tab or anchor of it) is
+    done once that pull request is merged. Closed without merging, it is
+    not done and the row is `held` with `closed without merging` (there is
+    nothing left for him to merge). Still open in a repo where the review
+    gate runs (`GATE_REPOS`), it is `held` with
+    `review-gate not green yet (<reason>)` until its `review-gate` status is
+    green, read as for the `merge` row;
+  - a compare link is done once an open or merged pull request exists for
+    its branch (one closed without merging doesn't count);
+  - any other step can't be checked, so it stays the current step until a
+    new hand-off replaces the block. A failed read also counts as not done.
+
+  When every step is done, the issue gives the rows it would give without
+  a block (a `merge` once its pull request's gate is green). A link is a
+  button only on `https://github.com` under `vanoorschot-dev` (also
+  `/orgs/vanoorschot-dev/…`) or Sebastiaan's account, written as a browser
+  would keep it (no `.` or `..` segments, encoded or not), without a user
+  name, password or port, and without a query, except a compare page of the
+  org's repos that compares a branch of the bot and has only the keys
+  `quick_pull`, `title` and `body`, each at most once. A compare page in the
+  hand-off's own repo must pass the same check as the `open` row's link:
+  its decoded `body` closes this issue first, for the review gate's pattern
+  and for GitHub's wider reading. A compare page in another repo may close
+  nothing at all: neither GitHub's reading (also `Closes: #12`,
+  `owner/repo#12` or an issue URL) nor the gate's pattern may find a
+  reference in its `body`. Otherwise the step keeps its words without a
+  button, and isn't checked on GitHub.
 - **The runbook step** is a line `Install: <link>` in the bot's newest
   comment that has one, read from the last 30 days of comments. The link
   must be a file on the default branch of a watched repo of the org,
@@ -174,10 +241,11 @@ link the desk made up.
   commits and every branch under the org's address too, and that text may
   not be reviewed.
 - **The board** is read once per poll (the webhook doesn't bring board
-  changes). "Blocked by" comes from GitHub's issue dependencies. Draft cards
-  and pull requests on the board are never suggested. When the board can't
-  be read there are no `drag` rows, and the service logs that once until a
-  read works again.
+  changes), for its Backlog cards and its cards In progress. "Blocked by"
+  comes from GitHub's issue dependencies. Draft cards and pull requests on
+  the board are never suggested. When the board can't be read there are no
+  `drag` rows and no card is known to be In progress, and the service logs
+  that once until a read works again.
 - Only the first 10 000 characters of a comment are searched.
 - An issue and the pull request that closes it (`Closes #12` or
   `Closes owner/repo#12` in its description, or the branch of the issue's
@@ -194,14 +262,15 @@ link the desk made up.
   on the board. A label time comes from the newest page of the item's
   events; if it isn't there, it is unknown and `at` is when the item was
   opened.
-- A comment or review by Sebastiaan after the label takes a `merge`, `open`
-  or `answer` row off the list at once (the doorbell removes the label only
-  at its next run); the Secretary's status says it is queued. Without a
-  known label time an item is never taken off this way.
-- `stats.waiting` counts the `merge`, `open`, `answer` and `install` rows,
-  in both feeds; `drag` rows are suggestions and don't count. The `me`
-  agent's `status` (`3 waiting`) and `since` use the same rows. The public
-  feed has no rows, no `fixing` lines and no links.
+- A comment or review by Sebastiaan after the label takes a `merge`,
+  `open`, `step` or `answer` row off the list at once (the doorbell removes
+  the label only at its next run); the Secretary's status says it is
+  queued. Without a known label time an item is never taken off this way.
+- `stats.waiting` counts the `merge`, `open`, `step`, `answer` and
+  `install` rows, in both feeds; `drag` rows are suggestions and don't
+  count, nor do `held` lines. The `me` agent's `status` (`3 waiting`) and
+  `since` use the same rows. The public feed has no rows, no `fixing` or
+  `held` lines, no step text and no links.
 
 ### Recent
 
