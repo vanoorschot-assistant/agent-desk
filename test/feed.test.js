@@ -549,6 +549,27 @@ test("a hand-off's current step: its own words, its link, and which step it is",
   assert.doesNotMatch(JSON.stringify(pub), /HobbyHub#913|pull\/913|Merge HobbyHub|step 2|link-pilot/)
 })
 
+test('a step with a "Look first" picture has it as a second link, in the owner feed only', () => {
+  const prStep = 'https://github.com/vanoorschot-dev/HobbyHub/pull/913'
+  const look = 'https://github.com/vanoorschot-dev/HobbyHub/actions/runs/123456/artifacts/7890'
+  const steps = { count: 2, current: { number: 1, text: 'Merge HobbyHub#913', url: prStep, waitsFor: null, lookFirst: look } }
+  const inp = waitingInput([conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, steps })])
+  assert.deepEqual(buildFeed('owner', inp).waiting, [
+    { kind: 'step', title: 'Merge HobbyHub#913', meta: 'step 1 of 2 in the hand-off on link-pilot#901 — Make a PR', at: ago(50), url: prStep, action: 'Open', lookFirst: look }
+  ])
+  // a step without one has no such field
+  const plain = waitingInput([conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, steps: { ...steps, current: { ...steps.current, lookFirst: undefined } } })])
+  assert.equal('lookFirst' in buildFeed('owner', plain).waiting[0], false)
+  // held: the Secretary's list has no picture either
+  const held = waitingInput([conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, steps, blockedBy: [{ fullName: 'vanoorschot-dev/link-pilot', number: 940 }] })])
+  assert.doesNotMatch(JSON.stringify(buildFeed('owner', held)), /artifacts/)
+
+  const pub = buildFeed('public', inp)
+  assert.equal(keysDeep(pub).includes('lookFirst'), false)
+  assert.doesNotMatch(JSON.stringify(pub), /artifacts|actions\/runs/)
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
+})
+
 test('a green draft says to mark it ready first', () => {
   const f = buildFeed('owner', waitingInput([conversation({ kind: 'pr', number: 904, title: 'Fix it', draft: true, closes: ['vanoorschot-dev/link-pilot#903'], gate: gate('success') })]))
   assert.equal(f.waiting[0].meta, 'review-gate green · check the verdicts on link-pilot#903 first · a draft: click Ready for review, then merge')

@@ -419,16 +419,58 @@ async function pullStepState(gh, [owner, name, number], config) {
   return { done: false, waitsFor: gate.state === 'success' ? null : `review-gate not green yet (${gate.reason || gate.state})` }
 }
 
+// A hand-off's second line (the first below READY TO MERGE) is
+// "Merge here: <pull request>", as the doorbell reads it. A HobbyHub page
+// change has "Look first: <link>" directly below it: the picture of the page
+// to look at before merging that pull request. Spaces and tabs only around
+// the link, nothing else on the line.
+const MERGE_HERE_LINE = /^Merge here:[ \t]+(\S+)[ \t]*$/
+const LOOK_FIRST_LINE = /^Look first:[ \t]+(\S+)[ \t]*$/
+// "Merge here:" names a pull request of the org's repos: no tab, query or
+// anchor. A looser read than the doorbell's own pattern for that line: here
+// it only gives the key of the pull request whose step gets the picture.
+const MERGE_HERE_LINK = /^https:\/\/github\.com\/vanoorschot-dev\/([A-Za-z0-9_.-]+)\/pull\/(\d+)$/
+// The picture is an artifact of a run in HobbyHub, where the screenshot
+// workflow runs. Only this exact form: digits only, so no query, anchor,
+// "." or ".." segment, and nothing the browser would rewrite.
+const LOOK_FIRST_LINK = /^https:\/\/github\.com\/vanoorschot-dev\/HobbyHub\/actions\/runs\/\d+\/artifacts\/\d+$/
+
+// The "Look first" link of a hand-off and the pull request it is for:
+// `{ pull, url }`, `pull` as an item key; null when either line is missing,
+// not where it belongs, or not in its exact form.
+export function lookFirstIn(body) {
+  const lines = searchable(body).split('\n').map((l) => l.replace(/\r$/, ''))
+  const ready = lines.findIndex((l) => l.trim())
+  const mergeHere = lines[ready + 1]?.match(MERGE_HERE_LINE)?.[1].match(MERGE_HERE_LINK)
+  const look = lines[ready + 2]?.match(LOOK_FIRST_LINE)?.[1]
+  if (ready < 0 || !mergeHere || !LOOK_FIRST_LINK.test(look ?? '')) return null
+  return { pull: itemKey(`${COMPARE_OWNER}/${mergeHere[1]}`, mergeHere[2]), url: look }
+}
+
+// The "Look first" link for a step: only for the step whose link is the
+// pull request on the "Merge here:" line (also a tab of it), else null.
+function lookFirstFor(body, step) {
+  const look = lookFirstIn(body)
+  const pull = step.url ? new URL(step.url).pathname.match(PULL_PATH) : null
+  if (!look || !pull) return null
+  return itemKey(`${pull[1]}/${pull[2]}`, pull[3]) === look.pull ? look.url : null
+}
+
 // The step of the hand-off on `issue` to show now: `{ count, current }`, with `current`
-// the first step that isn't done (`{ number, text, url, waitsFor }`), or
-// null when GitHub shows every step done. Null without a block. Steps are
-// checked in order and only up to the first one that isn't done.
+// the first step that isn't done (`{ number, text, url, waitsFor }`, and
+// `lookFirst` when lookFirstFor gives a link), or null when GitHub shows
+// every step done. Null without a block. Steps are checked in order and only
+// up to the first one that isn't done. The "Look first" link never makes a
+// step done or held: nobody can see whether he looked.
 async function currentStep(gh, body, config, issue) {
   const steps = stepsIn(body, config, issue)
   if (!steps) return null
   for (const [i, step] of steps.entries()) {
     const { done, waitsFor } = await stepState(gh, step, config)
-    if (!done) return { count: steps.length, current: { number: i + 1, ...step, waitsFor } }
+    if (done) continue
+    const current = { number: i + 1, ...step, waitsFor }
+    const lookFirst = lookFirstFor(body, step)
+    return { count: steps.length, current: lookFirst ? { ...current, lookFirst } : current }
   }
   return { count: steps.length, current: null }
 }
