@@ -181,7 +181,7 @@ order):
 | `open` | An issue with the label whose newest bot comment is the hand-off (its first line starts with `READY TO MERGE:`), that hand-off has a compare link, and no pull request is open for it yet | `Open the pull request for` | `Open PR` | the link from the hand-off, exactly as written (see below) |
 | `step` | An issue with the label whose newest bot comment is the hand-off, and that hand-off has a `Your steps:` block (see below): its first step GitHub doesn't show as done. It takes the place of the issue's `open` or `merge` row. It may have a second button, `lookFirst` (see "Look first" below). | the step's own words from the hand-off; `meta` is `step <n> of <count> in the hand-off on <repo>#<n> — <title>` | `Open` | the step's link (see below) |
 | `answer` | Anything with the label whose newest bot comment is not the hand-off | `Answer <repo>#<n> — <first line of that comment>` (the item's title when the bot has no comment); `meta` is the item's title | `Answer` | the bot's newest comment (the item if there is none) |
-| `install` | An issue with the label `needs-install` that is closed (the merge closed it), or a pull request with that label that is merged. An open one gives no row yet: the install comes after the merge. Only one at a time (see below). `meta` says what ends the row: `… post your report starting with "Installed" on <repo>#<n>`. | `Desktop session: install <repo>#<n>` (`and <repo>#<n>` for each item it also covers) | `Runbook` | the runbook step from the bot (see below) |
+| `install` | An issue with the label `needs-install` that is closed (the merge closed it), or a pull request with that label that is merged. An open one gives no row yet: the install comes after the merge. Only one at a time (see below). `meta` says what ends the row: `… post your report starting with "Installed" (or "Install failed" if it didn't work) on <repo>#<n>`. | `Desktop session: install <repo>#<n>` (`and <repo>#<n>` for each item it also covers) | `Runbook` | the runbook step from the bot (see below) |
 | `drag` | One of the top 2 cards in the board's Backlog column whose "blocked by" issues are all closed | `Drag <repo>#<n> to Ready` | `Board` | the board |
 
 A row without a link has `url` and `action` `null`: no button rather than a
@@ -225,9 +225,10 @@ link the desk made up.
 
   Only the start counts: any report that starts with `Installed` ends the
   row, whatever it says further on (`Installed, but step 3 failed` too). A
-  report of a failed install starts with something else, such as
-  `Install failed`. The row comes back when `needs-install` is set again
-  (taken off and put back): the label is then newer than the report.
+  report of a failed install starts with `Install failed`, as the row's
+  `meta` says: that leaves the row. The row comes back when
+  `needs-install` is set again (taken off and put back): the label is then
+  newer than the report.
 
   The report is only seen among the comments the desk reads: the newest
   page (up to 100) of those from the last 30 days. A report outside that
@@ -288,12 +289,14 @@ link the desk made up.
     new hand-off replaces the block. A failed read also counts as not done.
 
   A step's pull request may be in another repo than the hand-off. After a
-  `pull_request` webhook from a repo (a pull request opened, merged, …),
-  the desk reads that repo again and also every other watched repo with a
-  hand-off whose current step is a pull request or compare link in it, so
-  the next step shows without waiting for the poll. Only repos in `REPOS`
-  are read: a link to any other repo never makes the desk read it. The
-  other webhook events re-read only their own repo.
+  `pull_request` webhook from a repo for a pull request opened, reopened
+  or closed (a merge is a close), the desk reads that repo again and also
+  every other watched repo with a hand-off whose current step is a pull
+  request or compare link in it, so the next step shows without waiting
+  for the poll. Only repos in `REPOS` are read: a link to any other repo
+  never makes the desk read it. Other `pull_request` actions (a push to
+  it, an edit, a label, …) and the other webhook events re-read only their
+  own repo.
 
   When every step is done, the issue gives the rows it would give without
   a block (a `merge` once its pull request's gate is green). A link is a

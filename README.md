@@ -29,7 +29,7 @@ All under `/api/agent-desk/`:
 | `GET stream` | anyone | the same feed, live (Server-Sent Events); format in `docs/agent-desk-feed.md` |
 | `POST ingest` | the exporter (Access service token) | usage totals, format in `docs/ingest.md` |
 | `POST ingest/events` | the agent VM (same service token) | agent events and plan limits, format in `docs/ingest.md` |
-| `POST github` | GitHub (signed with `GITHUB_WEBHOOK_SECRET`) | webhook: refreshes the repo it is about (for a pull request also the watched repos whose current step is in it) |
+| `POST github` | GitHub (signed with `GITHUB_WEBHOOK_SECRET`) | webhook: refreshes the repo it is about (for a pull request opened, reopened or closed also the watched repos whose current step is in it) |
 | `GET healthz` | anyone | `200` once the first collection is done |
 
 ## Sources

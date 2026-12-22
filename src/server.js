@@ -118,9 +118,10 @@ export function createHandler({ config, collector, usage, events, stream, verify
         }
         if (!isSignedBy(config.githubWebhookSecret, body, req.headers['x-hub-signature-256'])) return send(res, 401, { error: 'bad signature' })
         const eventName = req.headers['x-github-event']
-        const repo = repoToRefresh(eventName, body.toString('utf8'))
+        const text = body.toString('utf8')
+        const repo = repoToRefresh(eventName, text)
         // Answer at once: GitHub waits at most 10 s for an answer.
-        if (repo) collector.refreshRepo(repo, Date.now(), { withSteps: movesSteps(eventName) }).catch((e) => console.error(`agent-desk: refresh ${repo}: ${e.message}`))
+        if (repo) collector.refreshRepo(repo, Date.now(), { withSteps: movesSteps(eventName, text) }).catch((e) => console.error(`agent-desk: refresh ${repo}: ${e.message}`))
         return send(res, 202, { ok: true })
       }
 
