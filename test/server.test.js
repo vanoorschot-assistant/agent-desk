@@ -218,6 +218,30 @@ test('the update timer turns the PA idle 20 minutes after its last active time, 
   assert.equal(collector.nextUpdateAt(), null)
 })
 
+test('a PA time weeks ahead waits the longest delay setTimeout takes, without rebuilding at once', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: NOW })
+  let rebuilds = 0
+  let updates = null
+  const onFeeds = () => {
+    rebuilds++
+    updates.schedule()
+  }
+  const collector = createCollector({ config: testConfig(), gh: { get: async () => { throw new Error('offline') } }, usage: { get: () => null }, events: createEventStore(), onFeeds, log: silent })
+  updates = createUpdateTimer(collector)
+  t.after(updates.stop)
+  const ahead = new Date(NOW + 30 * 24 * 60 * 60_000).toISOString()
+  const desk = repoResult({ fullName: 'vanoorschot-dev/agent-desk', private: false, paStatus: { numbers: [40], lastActiveAt: ahead } })
+  collector.state.snapshot = { repos: [desk], known: [] }
+  collector.rebuild()
+  t.mock.timers.tick(1000)
+  assert.equal(rebuilds, 1)
+  // one rebuild at the longest delay, which waits again for the rest
+  t.mock.timers.tick(2 ** 31 - 1 - 1000)
+  assert.equal(rebuilds, 2)
+  t.mock.timers.tick(1000)
+  assert.equal(rebuilds, 2)
+})
+
 test('the time zone for clock times defaults to Amsterdam; an unknown one stops the start', () => {
   assert.equal(loadConfig({}).timeZone, 'Europe/Amsterdam')
   assert.equal(loadConfig({ TIME_ZONE: 'UTC' }).timeZone, 'UTC')

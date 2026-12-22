@@ -13,9 +13,6 @@
 export const PA_STATUS_TITLE = 'PA status'
 // How long after its last active time the PA counts as working.
 export const PA_ACTIVE_MS = 20 * 60 * 1000
-// A time up to this far ahead of the desk's clock still counts: the two
-// clocks may differ a little. Anything further ahead isn't believed yet.
-export const PA_CLOCK_SKEW_MS = 60 * 1000
 
 const LINE_START = 'PA last active:'
 // UTC, whole seconds, with the Z: 2026-12-22T13:09:10Z
@@ -48,8 +45,8 @@ export function readPaStatus(openIssues, config) {
 // The PA's last active time from what readRepo found, or null.
 export const paLastActive = (repos) => repos.find((r) => r.paStatus)?.paStatus.lastActiveAt ?? null
 
-// Whether a last active time is believed at `now`: not too far ahead.
-const believed = (at, now) => at !== null && at <= now + PA_CLOCK_SKEW_MS
+// Whether a last active time is believed at `now`: not in the future.
+const believed = (at, now) => at !== null && at <= now
 
 // Whether the PA counts as working at `now`.
 export function paIsWorking(lastActiveAt, now) {
@@ -64,12 +61,12 @@ export function paActiveUntil(lastActiveAt, now) {
   return believed(at, now) && now >= at + PA_ACTIVE_MS ? new Date(at + PA_ACTIVE_MS).toISOString() : null
 }
 
-// When the PA's tile changes by itself, without a new event: a time ahead
-// of the clock becomes believed, or the working period ends. Null when it
+// When the PA's tile changes by itself, without a new event: the clock
+// reaches a time in the future, or the working period ends. Null when it
 // won't change by itself.
 export function paNextChangeAt(lastActiveAt, now) {
   if (!lastActiveAt) return null
   const at = Date.parse(lastActiveAt)
-  if (!believed(at, now)) return at - PA_CLOCK_SKEW_MS
+  if (!believed(at, now)) return at
   return now < at + PA_ACTIVE_MS ? at + PA_ACTIVE_MS : null
 }

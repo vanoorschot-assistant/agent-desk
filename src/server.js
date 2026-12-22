@@ -140,13 +140,20 @@ export function createHandler({ config, collector, usage, events, stream, verify
 // up, and the PA's tile turns idle 20 minutes after its last active time, so
 // rebuild (and push) the feed at that moment instead of waiting for the next
 // poll. `schedule` replaces the timer with one for the next such moment.
+// setTimeout runs a longer delay than MAX_DELAY_MS after 1 ms instead (a
+// PA time weeks ahead would rebuild without pause), so a moment further off
+// gets a rebuild at MAX_DELAY_MS, which schedules again.
+// Docs: https://nodejs.org/api/timers.html#settimeoutcallback-delay-args
+const MAX_DELAY_MS = 2 ** 31 - 1
 export function createUpdateTimer(collector) {
   let timer = null
   return {
     schedule() {
       clearTimeout(timer)
       const updateAt = collector.nextUpdateAt()
-      if (updateAt !== null) timer = setTimeout(() => collector.rebuild(), Math.max(0, updateAt - Date.now()) + 1000)
+      if (updateAt === null) return
+      const delay = Math.min(MAX_DELAY_MS, Math.max(0, updateAt - Date.now()) + 1000)
+      timer = setTimeout(() => collector.rebuild(), delay)
     },
     stop: () => clearTimeout(timer)
   }

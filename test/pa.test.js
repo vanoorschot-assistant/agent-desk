@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { PA_ACTIVE_MS, PA_CLOCK_SKEW_MS, lastActiveFromBody, paIsWorking, paNextChangeAt, readPaStatus } from '../src/pa.js'
+import { PA_ACTIVE_MS, lastActiveFromBody, paIsWorking, paNextChangeAt, readPaStatus } from '../src/pa.js'
 import { NOW, ago, testConfig } from './helpers.js'
 
 const cfg = testConfig()
@@ -58,15 +58,16 @@ test('working until 20 minutes after the last active time, then idle', () => {
   assert.equal(paIsWorking(null, NOW), false)
 })
 
-test('a time ahead of the clock counts only within the allowance', () => {
-  assert.equal(paIsWorking(new Date(NOW + PA_CLOCK_SKEW_MS).toISOString(), NOW), true)
-  assert.equal(paIsWorking(new Date(NOW + PA_CLOCK_SKEW_MS + 1000).toISOString(), NOW), false)
+test('a time in the future is idle until the clock reaches it', () => {
+  const ahead = new Date(NOW + 1000).toISOString()
+  assert.equal(paIsWorking(ahead, NOW), false)
+  assert.equal(paIsWorking(ahead, NOW + 1000), true)
 })
 
-test('the next change: the end of the working time, or when a time ahead becomes believed', () => {
+test('the next change: the end of the working time, or when the clock reaches a time in the future', () => {
   assert.equal(paNextChangeAt(null, NOW), null)
   assert.equal(paNextChangeAt(ago(5), NOW), NOW - 5 * 60_000 + PA_ACTIVE_MS)
   assert.equal(paNextChangeAt(ago(30), NOW), null)
   const ahead = NOW + 10 * 60_000
-  assert.equal(paNextChangeAt(new Date(ahead).toISOString(), NOW), ahead - PA_CLOCK_SKEW_MS)
+  assert.equal(paNextChangeAt(new Date(ahead).toISOString(), NOW), ahead)
 })

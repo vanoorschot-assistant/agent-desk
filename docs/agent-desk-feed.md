@@ -139,15 +139,14 @@ line may have spaces around it; anything else on the line, a second
 - `idle` otherwise. `since` is the later of when those 20 minutes ended and
   the PA's last commit (by its author email), `status` is `idle 12 min`, or
   `idle` while neither is known.
-- A time up to 1 minute ahead of the desk's clock counts (the clocks may
-  differ a little); a time further ahead is `idle` until it is no more than
-  1 minute ahead.
+- A time in the future, by the desk's clock, is `idle` until the clock
+  reaches it; from then on it counts as above.
 - `idle` too when the line is missing or unreadable, when there is no such
   issue, or when two or more of Sebastiaan's open issues have that title.
   An issue with that title by anyone else doesn't count. Only the body
   counts, never a comment: anyone can comment on a public repo.
 - The PA's tile goes idle by itself: the feed is pushed again when the 20
-  minutes end (and when a time ahead of the clock starts to count), without
+  minutes end (and when the clock reaches a time in the future), without
   waiting for a poll. An edit of the body reaches the desk through the
   webhook's `issues` event, or at the next poll.
 - The feed shows only the state and these times, in both feeds: nothing of
