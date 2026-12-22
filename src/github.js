@@ -392,32 +392,40 @@ const PULL_PATH = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:\/|$)/
 // than the desk skipping it.
 const NOT_DONE = { done: false, waitsFor: null }
 async function stepState(gh, step, config) {
-  if (!step.url) return NOT_DONE
-  const url = new URL(step.url)
+  const link = stepLinkOf(step)
+  if (!link) return NOT_DONE
+  const { kind, owner, name, url } = link
   try {
-    const pull = url.pathname.match(PULL_PATH)
-    if (pull) return await pullStepState(gh, pull.slice(1), config)
-    if (isCompare(url)) {
-      const [, owner, name] = url.pathname.split('/')
-      const { head } = compareOf(url, config)
-      const found = await gh.get(`/repos/${owner}/${name}/pulls?head=${encodeURIComponent(head)}&state=all&per_page=100`, owner)
-      return { done: found.some((pr) => pr.state === 'open' || pr.merged_at), waitsFor: null }
-    }
+    if (kind === 'pull') return await pullStepState(gh, [owner, name, link.number], config)
+    const { head } = compareOf(url, config)
+    const found = await gh.get(`/repos/${owner}/${name}/pulls?head=${encodeURIComponent(head)}&state=all&per_page=100`, owner)
+    return { done: found.some((pr) => pr.state === 'open' || pr.merged_at), waitsFor: null }
   } catch {
     return NOT_DONE
   }
-  return NOT_DONE
+}
+
+// The kind of link a step has, for the steps the desk can check: 'pull' for a
+// pull request link (with its number), 'compare' for a compare link, each
+// with the owner and name of its repo. Null for a step without a link or with
+// any other link. stepState and stepRepoOf share it, so they agree on which
+// steps are checked and in which repo.
+function stepLinkOf(step) {
+  if (!step?.url) return null
+  const url = new URL(step.url)
+  const pull = url.pathname.match(PULL_PATH)
+  if (pull) return { kind: 'pull', owner: pull[1], name: pull[2], number: pull[3], url }
+  if (!isCompare(url)) return null
+  const [, owner, name] = url.pathname.split('/')
+  return { kind: 'compare', owner, name, url }
 }
 
 // "owner/name", lower case, of the repo whose pull request decides whether a
 // step is done (stepState): the repo of a pull request or compare link. Null
 // for a step without a link or with any other link.
 export function stepRepoOf(step) {
-  if (!step?.url) return null
-  const url = new URL(step.url)
-  if (!PULL_PATH.test(url.pathname) && !isCompare(url)) return null
-  const [, owner, name] = url.pathname.split('/')
-  return `${owner}/${name}`.toLowerCase()
+  const link = stepLinkOf(step)
+  return link ? `${link.owner}/${link.name}`.toLowerCase() : null
 }
 
 // stepState for a link to pull request `number` of `owner/name`.
