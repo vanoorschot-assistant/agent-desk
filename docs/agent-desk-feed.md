@@ -223,6 +223,12 @@ link the desk made up.
     unknown (not on the newest page of the item's events), no report counts
     and the row stays, as a report may be from an earlier install.
 
+  Only the start counts: any report that starts with `Installed` ends the
+  row, whatever it says further on (`Installed, but step 3 failed` too). A
+  report of a failed install starts with something else, such as
+  `Install failed`. The row comes back when `needs-install` is set again
+  (taken off and put back): the label is then newer than the report.
+
   The report is only seen among the comments the desk reads: the newest
   page (up to 100) of those from the last 30 days. A report outside that
   leaves the row until the Secretary takes the label off. The desk reads

@@ -913,9 +913,10 @@ test('an install item knows the open issues that block it; a pull request is not
 })
 
 // A repo with closed install items 931, 932, …, each labelled 60 minutes ago
-// (except those in `unlabelled`), with the bot's hand-off naming `runbookOf`
-// its runbook step and the comments in `comments` after it.
-function readInstallItems({ comments = {}, unlabelled = [], runbookOf = () => RUNBOOK } = {}) {
+// (except those in `unlabelled`, or with their own events in `eventsOf`),
+// with the bot's hand-off naming `runbookOf` its runbook step and the
+// comments in `comments` after it.
+function readInstallItems({ comments = {}, unlabelled = [], eventsOf = {}, runbookOf = () => RUNBOOK } = {}) {
   const base = '/repos/vanoorschot-dev/link-pilot'
   const numbers = Object.keys(comments).map(Number)
   const item = (number) => ({ number, state: 'closed', title: `Example install ${number}`, html_url: `u${number}`, created_at: ago(900), closed_at: ago(200 - number % 100) })
@@ -924,7 +925,7 @@ function readInstallItems({ comments = {}, unlabelled = [], runbookOf = () => RU
     [`${base}/issues?state=open&labels=needs-sebastiaan`, []],
     [`${base}/issues/`, (path) => {
       const [, number, what] = path.match(/\/issues\/(\d+)\/(\w+)/)
-      if (what === 'events') return unlabelled.includes(Number(number)) ? [] : [{ event: 'labeled', label: { name: 'needs-install' }, created_at: ago(60) }]
+      if (what === 'events') return eventsOf[number] ?? (unlabelled.includes(Number(number)) ? [] : [labelEvent('labeled', 60)])
       if (what === 'comments') return [byBot(`${READY}\nInstall: ${runbookOf(Number(number))}`, 90), ...comments[number]]
       return []
     }],
@@ -935,6 +936,21 @@ function readInstallItems({ comments = {}, unlabelled = [], runbookOf = () => RU
 }
 const RUNBOOK = 'https://github.com/vanoorschot-dev/link-pilot/blob/master/docs/runbook.md'
 const byMe = (body, at = 10, login = 'SebastiaanvanOorschot') => ({ user: { login }, body, created_at: ago(at) })
+const labelEvent = (event, at) => ({ event, label: { name: 'needs-install' }, created_at: ago(at) })
+
+test('the install row comes back when the label is set again after his report', async () => {
+  const report = [byMe('Installed, but step 3 failed.', 70)]
+  const r = await readInstallItems({
+    comments: { 931: report, 932: report },
+    eventsOf: {
+      // label, report: the row ends, whatever the report says further on
+      931: [labelEvent('labeled', 120)],
+      // label, report, label off and set again: the label is newer, the row is back
+      932: [labelEvent('labeled', 120), labelEvent('unlabeled', 40), labelEvent('labeled', 39)]
+    }
+  })
+  assert.deepEqual(r.installs.map((i) => i.number), [932])
+})
 
 test("Sebastiaan's report starting with Installed, after the label, ends the install row", async () => {
   const r = await readInstallItems({
