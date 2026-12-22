@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createCollector } from '../src/collector.js'
 import { createEventStore } from '../src/events.js'
 import { assertNoPrivateNames } from '../src/feed.js'
-import { NOW, ago, repoResult, testConfig, usageReport } from './helpers.js'
+import { NOW, ago, keysDeep, repoResult, testConfig, usageReport } from './helpers.js'
 
 const silent = { warn() {}, error() {}, log() {} }
 const usage = { get: () => null }
@@ -52,7 +52,8 @@ test('a repo that fails keeps its last good data', async () => {
 
 // A usage report is checked when it comes in, not per item in the feed: if
 // it ever named a private repo, only the last check before serving stops it.
-const leakyUsage = () => usageReport({ days: [{ date: 'link-pilot', tokens: 1, sessions: 1 }] })
+// Its sessions count is the part the public feed shows (in the flow).
+const leakyUsage = () => usageReport({ sessions24h: 'link-pilot' })
 
 test('keeps the previous public feed when the new one would leak', async () => {
   const report = { value: null }
@@ -269,7 +270,10 @@ test('from empty, a desk like the live one gives a public feed without private n
   assert.equal(pub.map.agents.find((a) => a.id === 'assistant').status, 'queued: an answer from Sebastiaan, starts at the next doorbell run')
   assert.deepEqual(pub.recent.map((e) => e.text), ['finished in a private repo', 'started working in a private repo'])
   assert.deepEqual(pub.map.flow, owner.map.flow)
-  assert.equal(pub.usage.tokensScope, 'sessions on the agent VM only')
+  // Usage numbers are the owner's only; the sessions count in the flow is public.
+  assert.equal(keysDeep(pub).includes('usage'), false)
+  assert.equal(owner.usage.tokensScope, 'sessions on the agent VM only')
+  assert.equal(pub.map.pillar.sessions, owner.map.pillar.sessions)
   // Public lines whose title or branch names a private repo lose them.
   assert.deepEqual(pub.activity.filter((a) => a.text.includes('agent-desk')).map((a) => a.text), [
     'pushed 1 commit to agent-desk',

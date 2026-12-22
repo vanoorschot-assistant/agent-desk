@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { assertNoPrivateNames, buildFeed, since, startingFeed } from '../src/feed.js'
 import { createEventStore } from '../src/events.js'
-import { NOW, agentEvent, ago, conversation, gate, rang, repoResult, usageReport } from './helpers.js'
+import { NOW, agentEvent, ago, conversation, gate, keysDeep, rang, repoResult, usageReport } from './helpers.js'
 
 // The event state after these events, as the collector hands it to the feed.
 function agentsAfter(list, now = NOW) {
@@ -237,9 +237,11 @@ test('a quiet desk without any data still makes a valid feed', () => {
   assert.equal(f.stats.uptime30d, null)
   assert.equal(f.thread.messages.length, 0)
   assert.equal(f.latest.text, 'no activity yet')
-  assert.deepEqual(f.usage.days, [])
+  assert.equal('usage' in f, false)
+  assert.equal(f.map.pillar.sessions, 0)
   assert.deepEqual(f.recent, [])
   assert.equal(f.map.agents.find((a) => a.id === 'worker').state, 'idle')
+  assert.deepEqual(buildFeed('owner', { snapshot: null, usage: null, health: null, now: NOW }).usage.days, [])
 })
 
 const agent = (f, id) => f.map.agents.find((a) => a.id === id)
@@ -590,25 +592,41 @@ test('plan limits in the owner feed, until a window resets', () => {
   assert.deepEqual(buildFeed('owner', input({ agents: undefined })).usage.limits, { fiveHour: null, sevenDay: null, asOf: null })
 })
 
-test('the public feed has no plan limits, also when they are known', () => {
+test('the public feed has no usage at any depth, also when tokens and limits are known', () => {
   const limits = { fiveHour: { usedPct: 23.5, resetsAt: ago(-60) }, sevenDay: { usedPct: 61, resetsAt: ago(-600) } }
   const f = buildFeed('public', input({ agents: agentsAfter([{ kind: 'limits', session: null, at: ago(2), data: limits }]) }))
-  assert.equal('limits' in f.usage, false)
+  for (const feed of [f, startingFeed(NOW), buildFeed('public', { snapshot: null, usage: null, health: null, now: NOW })]) {
+    assert.equal(keysDeep(feed).includes('usage'), false)
+  }
   const text = JSON.stringify(f)
-  assert.doesNotMatch(text, /usedPct|resetsAt|fiveHour|sevenDay|asOf/)
+  assert.doesNotMatch(text, /usedPct|resetsAt|fiveHour|sevenDay|asOf|tokens|2026-12-15/)
   assert.equal(text.includes(ago(-60)), false)
-  assert.equal('limits' in startingFeed(NOW).usage, false)
+})
+
+test('the sessions count in the flow stays public: it shows activity, not usage', () => {
+  for (const viewer of ['owner', 'public']) {
+    assert.equal(buildFeed(viewer, input()).map.pillar.sessions, 3)
+  }
+})
+
+test('the owner feed has usage: tokens and sessions per day, and the limits', () => {
+  const f = buildFeed('owner', input())
+  assert.deepEqual(f.usage.days, [
+    { date: '2026-12-15', tokens: 1000 },
+    { date: '2026-12-16', tokens: 3000 }
+  ])
+  assert.equal(f.usage.sessions, 3)
+  assert.equal(f.usage.tokens, 4000)
+  assert.deepEqual(Object.keys(f.usage.limits), ['fiveHour', 'sevenDay', 'asOf'])
 })
 
 test('unknown usage is said, not guessed', () => {
-  for (const viewer of ['owner', 'public']) {
-    const f = buildFeed(viewer, input({ usage: usageReport({ repos: [{ repo: 'mystery', tokens: 5 }] }) }))
-    assert.equal(f.usage.tokens, 4000)
-    assert.equal(f.usage.tokensScope, 'sessions on the agent VM only')
-    // by repo is left out, in a shape the page already draws
-    assert.deepEqual(f.usage.split, [])
-    assert.equal(f.usage.splitLabel, 'by repo: not known yet')
-  }
+  const f = buildFeed('owner', input({ usage: usageReport({ repos: [{ repo: 'mystery', tokens: 5 }] }) }))
+  assert.equal(f.usage.tokens, 4000)
+  assert.equal(f.usage.tokensScope, 'sessions on the agent VM only')
+  // by repo is left out, in a shape the page already draws
+  assert.deepEqual(f.usage.split, [])
+  assert.equal(f.usage.splitLabel, 'by repo: not known yet')
   const none = buildFeed('public', { snapshot: null, usage: null, health: null, now: NOW })
   assert.equal(none.stats.uptime30d, null)
 })
