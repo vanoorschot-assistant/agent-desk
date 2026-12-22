@@ -11,7 +11,7 @@ import { createUsageStore } from '../src/usage.js'
 import { createEventStore } from '../src/events.js'
 import { createFeedStream } from '../src/stream.js'
 import { loadConfig } from '../src/config.js'
-import { repoResult, testConfig } from './helpers.js'
+import { keysDeep, repoResult, testConfig } from './helpers.js'
 
 const silent = { warn() {}, error() {}, log() {} }
 // Made fresh for each run, so no secret-looking value lives in the repo.
@@ -223,6 +223,35 @@ test('the stream waits for the first collection instead of failing', async (t) =
   assert.equal(anon.res.statusCode, 200)
   collector.rebuild()
   assert.equal(JSON.parse(await anon.next()).viewer, 'public')
+})
+
+test('after a usage report, the public feed and stream still have no usage; the owner feed has it', async (t) => {
+  const { close, base, collector } = await setup({ claims: { common_name: 'client-1.access' } })
+  t.after(close)
+  const pub = await openStream(`${base}stream`)
+  await pub.next()
+
+  const report = {
+    version: 1,
+    sentAt: new Date().toISOString(),
+    days: [{ date: '2026-12-16', tokens: 98765, sessions: 4 }],
+    repos: [],
+    sessions24h: 4,
+    assistant: { active: false, lastActivityAt: null },
+    reviewer: { active: false, lastActivityAt: null }
+  }
+  const sent = await fetch(`${base}ingest`, { method: 'POST', body: JSON.stringify(report), headers: { 'Cf-Access-Jwt-Assertion': 'good' } })
+  assert.equal(sent.status, 202)
+  const pushed = await pub.next()
+  const served = await (await fetch(`${base}feed.json`)).text()
+  for (const raw of [pushed, served]) {
+    const feed = JSON.parse(raw)
+    assert.equal(feed.viewer, 'public')
+    assert.equal(keysDeep(feed).includes('usage'), false)
+    assert.doesNotMatch(raw, /98765/)
+    assert.equal(feed.map.pillar.sessions, 4)
+  }
+  assert.equal(collector.state.feeds.owner.usage.days[0].tokens, 98765)
 })
 
 test('an agent event is pushed, and the public stream never names a private repo', async (t) => {
