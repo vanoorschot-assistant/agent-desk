@@ -77,7 +77,7 @@ redacted or absent in the public feed.
 | `map.links` | `[{ from, to, kind: "review" }]` | Dashed lines between agents. |
 | `activity` | `[{ at, role, who, text }]` | GitHub activity, newest first. `role`: `me`, `pa`, `assistant`, `reviewer`, `builder`, `server`. |
 | `recent` | `[{ at, who, text }]` | The last 20 agent events, newest first. See "Recent" below. |
-| `usage` | `{ days: [{ date, tokens }], sessions, tokens, tokensScope, splitLabel, split: [{ name, pct }], limits? }` | `date` is `YYYY-MM-DD`. `tokensScope` says what the numbers count: `sessions on the agent VM only`. `split` is `[]` and `splitLabel` `by repo: not known yet` until the exporter can tell repos apart. `limits` *owner*: only in the owner feed, see below; the public feed has no `limits` field. |
+| `usage` | `{ days: [{ date, tokens }], sessions, tokens, tokensScope, splitLabel, split: [{ name, pct }], limits? }` | *owner*: only in the owner feed; the public feed has no `usage` field at all, see "Usage" below. `date` is `YYYY-MM-DD`. `tokensScope` says what the numbers count: `sessions on the agent VM only`. `split` is `[]` and `splitLabel` `by repo: not known yet` until the exporter can tell repos apart. `limits`: see "Plan limits" below. |
 | `thread` | `{ title, url \| null, messages: [{ at, role, who, text }] }` | One finished task: the newest merged pull request. A public repo's story that names a private repo (in its title or a comment) is skipped for the next newest, with one log line. Text *owner*. |
 | `health` | `[{ name, ok, text }]` | Server tiles. Details *owner*. |
 
@@ -316,12 +316,20 @@ line such as `started working in HobbyHub`, `finished`, `run finished` or
 Names and states only: no prompts, tool input or file contents ever reach
 the service.
 
+### Usage
+
+Usage numbers are not for public view: `usage` (tokens per day, the 14-day
+session and token totals, and the plan limits) is in the owner feed only.
+The public feed, the public stream and the starting feed leave the whole
+field out, so no token count, 14-day session total or limit ever reaches a
+visitor's browser. The sessions count in `map.pillar.sessions` is not
+usage: it shows activity on the map and stays in both feeds.
+
 ### Plan limits
 
-`usage.limits` is in the owner feed only. The public feed leaves the field
-out altogether, also when the limits are known, so no percentage, reset time
-or `asOf` ever reaches a visitor's browser. In the owner feed it is
-`{ fiveHour, sevenDay, asOf }`:
+`usage.limits` is in the owner feed only, like all of `usage`, also when the
+limits are known, so no percentage, reset time or `asOf` ever reaches a
+visitor's browser. In the owner feed it is `{ fiveHour, sevenDay, asOf }`:
 
 - `fiveHour`, `sevenDay`: `{ usedPct, resetsAt }` or `null` while unknown
   (not sent yet, or past its reset time). `usedPct` is 0–100.

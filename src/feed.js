@@ -300,12 +300,6 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     links: reviewerActive ? [{ from: 'reviewer', to: 'assistant', kind: 'review' }] : []
   }
 
-  // --- usage -----------------------------------------------------------------
-  const days = (usage?.days ?? []).slice(-14).map(({ date, tokens }) => ({ date, tokens }))
-  const tokens14 = days.reduce((n, d) => n + d.tokens, 0)
-  // Usage by repo is left out until the exporter can tell repos apart:
-  // it put everything under one repo.
-
   // --- one finished task ------------------------------------------------------
   // Someone else's title and words stay out of the public feed, also in a
   // pull request Sebastiaan merged.
@@ -373,19 +367,28 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     map,
     activity,
     recent,
-    usage: {
-      days,
-      sessions: (usage?.days ?? []).slice(-14).reduce((n, d) => n + d.sessions, 0),
-      tokens: tokens14,
-      tokensScope: 'sessions on the agent VM only',
-      splitLabel: 'by repo: not known yet',
-      split: [],
-      // The plan limits are Sebastiaan's subscription: owner only, and the
-      // public feed has no `limits` field at all rather than an empty one.
-      ...(owner ? { limits } : {})
-    },
+    // Usage numbers are not for public view: the public feed has no `usage`
+    // field at all rather than an empty one.
+    ...(owner ? { usage: usageBlock(usage, limits) } : {}),
     thread,
     health: healthTiles
+  }
+}
+
+// The owner feed's `usage`: tokens per day of the last 14 days, the 14-day
+// session and token totals, and the plan limits.
+function usageBlock(usage, limits) {
+  const days = (usage?.days ?? []).slice(-14)
+  return {
+    days: days.map(({ date, tokens }) => ({ date, tokens })),
+    sessions: days.reduce((n, d) => n + d.sessions, 0),
+    tokens: days.reduce((n, d) => n + d.tokens, 0),
+    tokensScope: 'sessions on the agent VM only',
+    // Usage by repo is left out until the exporter can tell repos apart:
+    // it put everything under one repo.
+    splitLabel: 'by repo: not known yet',
+    split: [],
+    limits
   }
 }
 

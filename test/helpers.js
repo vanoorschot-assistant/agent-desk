@@ -86,6 +86,13 @@ export function usageReport(over = {}) {
   }
 }
 
+// Every key in a feed, at any depth (in objects and in arrays).
+export function keysDeep(value) {
+  if (Array.isArray(value)) return value.flatMap(keysDeep)
+  if (value === null || typeof value !== 'object') return []
+  return Object.entries(value).flatMap(([key, inner]) => [key, ...keysDeep(inner)])
+}
+
 // One open issue or pull request as readRepo's `conversations` has it.
 export function conversation(over = {}) {
   return {
