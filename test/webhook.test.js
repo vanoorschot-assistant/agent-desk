@@ -31,3 +31,8 @@ test('the repo to refresh, only for the events the desk shows', () => {
   assert.equal(repoToRefresh('issues', 'not json'), null)
   assert.equal(repoToRefresh('issues', '{}'), null)
 })
+
+test('an edited issue body refreshes its repo: how the PA status reaches the desk', () => {
+  const edited = JSON.stringify({ action: 'edited', issue: { number: 40 }, repository: { full_name: 'vanoorschot-dev/agent-desk' } })
+  assert.equal(repoToRefresh('issues', edited), 'vanoorschot-dev/agent-desk')
+})

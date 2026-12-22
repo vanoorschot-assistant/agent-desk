@@ -900,6 +900,62 @@ test('a public repo has no builder', async () => {
   assert.deepEqual(r.recentMerged, [])
 })
 
+// The PA status repo with Sebastiaan's "PA status" issue #40 (body `body`),
+// a stranger's issue with the same title (#41), and a plain task (#42).
+// `labelled`, `events` and `comments` answer those reads; `mine` adds more
+// of his open issues.
+function readDesk({ body = `PA last active: ${ago(5).replace('.000Z', 'Z')}`, labelled = [], events = [], comments = [], mine = [] } = {}) {
+  const base = '/repos/vanoorschot-dev/agent-desk'
+  const issue = (number, title, login, over = {}) => ({ number, state: 'open', title, body: '', html_url: `u${number}`, user: { login }, created_at: ago(600), updated_at: ago(5), labels: [], ...over })
+  const status = issue(40, 'PA status', 'SebastiaanvanOorschot', { body })
+  const strangers = issue(41, 'PA status', 'stranger', { body: `PA last active: ${ago(1)}` })
+  const task = issue(42, 'A task', 'SebastiaanvanOorschot')
+  const gh = fakeGh([
+    [`${base}/issues?state=open&creator=SebastiaanvanOorschot`, [status, task, ...mine]],
+    [`${base}/issues?state=open&labels=needs-sebastiaan`, labelled],
+    [`${base}/issues?state=all&labels=needs-install`, []],
+    [`${base}/issues/40/comments`, comments],
+    [`${base}/issues/`, []],
+    [`${base}/issues`, [status, strangers, task, ...mine]],
+    [`${base}/events`, events],
+    [`${base}/`, []],
+    [base, { private: false }]
+  ])
+  return readRepo(gh, 'vanoorschot-dev/agent-desk', cfg, NOW)
+}
+
+test('the PA status repo: the last active time from his "PA status" issue', async () => {
+  const r = await readDesk()
+  assert.deepEqual(r.paStatus, { numbers: [40], lastActiveAt: ago(5) })
+  // read only in the PA status repo
+  const other = await readRepo(fakeGh([['/repos/SebastiaanvanOorschot/HobbyHub/', []], ['/repos/SebastiaanvanOorschot/HobbyHub', { private: false }]]), 'SebastiaanvanOorschot/HobbyHub', cfg, NOW)
+  assert.equal(other.paStatus, null)
+})
+
+test('the PA status issue is no task, no row and no activity line; a stranger\'s issue of that title is', async () => {
+  const events = [
+    { id: 'e1', type: 'IssuesEvent', payload: { action: 'opened', issue: { number: 40, title: 'PA status' } }, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(9) },
+    { id: 'e2', type: 'IssueCommentEvent', payload: { issue: { number: 40 } }, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(8) },
+    { id: 'e3', type: 'IssuesEvent', payload: { action: 'opened', issue: { number: 42, title: 'A task' } }, actor: { login: 'SebastiaanvanOorschot' }, created_at: ago(7) }
+  ]
+  const labelled = [{ number: 40, title: 'PA status', html_url: 'u40', created_at: ago(600) }]
+  const r = await readDesk({ events, labelled })
+  assert.deepEqual(r.openTasks.map((t) => t.number).sort(), [41, 42])
+  assert.deepEqual(r.conversations, [])
+  assert.deepEqual(r.activity.map((a) => a.text), ['created agent-desk#42 — A task'])
+})
+
+test('the PA status: only the body counts, and two of his issues are none', async () => {
+  // the line only in a comment
+  const comments = [{ user: { login: 'SebastiaanvanOorschot' }, body: `PA last active: ${ago(1)}`, created_at: ago(1) }]
+  assert.equal((await readDesk({ body: 'Kept by the PA.', comments })).paStatus.lastActiveAt, null)
+  // a second "PA status" of his: neither counts, both stay off the desk
+  const second = { number: 43, state: 'open', title: 'PA status', body: `PA last active: ${ago(1)}`, html_url: 'u43', user: { login: 'SebastiaanvanOorschot' }, created_at: ago(60), updated_at: ago(1), labels: [] }
+  const r = await readDesk({ mine: [second] })
+  assert.deepEqual(r.paStatus, { numbers: [40, 43], lastActiveAt: null })
+  assert.deepEqual(r.openTasks.map((t) => t.number).sort(), [41, 42])
+})
+
 test('a merged pull request becomes a short conversation', async () => {
   const gh = fakeGh([
     ['/repos/vanoorschot-dev/link-pilot/pulls/8/reviews', [
