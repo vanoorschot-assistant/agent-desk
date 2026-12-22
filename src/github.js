@@ -426,8 +426,9 @@ async function pullStepState(gh, [owner, name, number], config) {
 // the link, nothing else on the line.
 const MERGE_HERE_LINE = /^Merge here:[ \t]+(\S+)[ \t]*$/
 const LOOK_FIRST_LINE = /^Look first:[ \t]+(\S+)[ \t]*$/
-// "Merge here:" names a pull request of the org's repos, as written by the
-// Secretary: no tab, query or anchor.
+// "Merge here:" names a pull request of the org's repos: no tab, query or
+// anchor. A looser read than the doorbell's own pattern for that line: here
+// it only gives the key of the pull request whose step gets the picture.
 const MERGE_HERE_LINK = /^https:\/\/github\.com\/vanoorschot-dev\/([A-Za-z0-9_.-]+)\/pull\/(\d+)$/
 // The picture is an artifact of a run in HobbyHub, where the screenshot
 // workflow runs. Only this exact form: digits only, so no query, anchor,
