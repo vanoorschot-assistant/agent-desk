@@ -62,7 +62,8 @@ test('owner feed has the details', () => {
   const f = buildFeed('owner', input())
   assert.equal(f.viewer, 'owner')
   assert.equal(f.status.state, 'working')
-  assert.equal(f.status.text, 'working on link-pilot#909')
+  // no board: no card is known to be In progress
+  assert.equal(f.status.text, '1 agent working')
   assert.equal(f.stats.tasksDone7d, 4)
   assert.equal(f.stats.prsMerged7d, 3)
   assert.equal(f.stats.waiting, 2)
@@ -85,7 +86,7 @@ test('public feed hides private names, task text and server details', () => {
   const inp = input()
   const f = buildFeed('public', inp)
   assert.equal(f.viewer, 'public')
-  assert.equal(f.status.text, 'working on 1 task')
+  assert.equal(f.status.text, '1 agent working')
   assert.deepEqual(f.waiting, [])
   assert.equal(f.activity[0].text, 'pushed 2 commits · private repo')
   assert.equal(f.map.groups[1].repos[0].name, 'private repo')
@@ -99,6 +100,54 @@ test('public feed hides private names, task text and server details', () => {
   assert.equal(f.health[1].text, 'needs attention')
   assert.doesNotThrow(() => assertNoPrivateNames(f, inp.snapshot))
   assert.doesNotMatch(JSON.stringify(f), /secret title|Firewall|link-pilot/i)
+})
+
+// input() with these cards In progress on the board (item keys, as readBoard gives them).
+const withInProgress = (inProgress, over = {}) => {
+  const inp = input(over)
+  inp.snapshot.board = { cards: [], inProgress }
+  return inp
+}
+
+test('"working on" names the one card In progress without the label; in public a private repo stays unnamed', () => {
+  const inp = withInProgress(['vanoorschot-dev/link-pilot#901'])
+  assert.equal(buildFeed('owner', inp).status.text, 'working on link-pilot#901')
+  const pub = buildFeed('public', inp)
+  assert.equal(pub.status.text, 'working on 1 task')
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
+  assert.doesNotMatch(JSON.stringify(pub), /link-pilot|#901/)
+})
+
+test('"working on" names a public repo\'s card in both feeds', () => {
+  const inp = withInProgress(['sebastiaanvanoorschot/hobbyhub#902'])
+  assert.equal(buildFeed('owner', inp).status.text, 'working on HobbyHub#902')
+  assert.equal(buildFeed('public', inp).status.text, 'working on HobbyHub#902')
+})
+
+test('"working on" never names an open bot issue that is not In progress', () => {
+  // input() has open tasks by the bot; the board has nothing In progress.
+  for (const viewer of ['owner', 'public']) {
+    assert.equal(buildFeed(viewer, withInProgress([])).status.text, '1 agent working')
+  }
+})
+
+test('"working on" skips a card In progress that waits for his answer', () => {
+  // link-pilot#905 has the waiting label in input()
+  assert.equal(buildFeed('owner', withInProgress(['vanoorschot-dev/link-pilot#905'])).status.text, '1 agent working')
+  // the labelled card doesn't count: the other one is the only card left
+  assert.equal(buildFeed('owner', withInProgress(['vanoorschot-dev/link-pilot#905', 'vanoorschot-dev/link-pilot#901'])).status.text, 'working on link-pilot#901')
+})
+
+test('"working on" names no card when more than one is In progress, or one in a repo the desk does not watch', () => {
+  const two = withInProgress(['vanoorschot-dev/link-pilot#901', 'sebastiaanvanoorschot/hobbyhub#902'])
+  for (const viewer of ['owner', 'public']) assert.equal(buildFeed(viewer, two).status.text, '1 agent working')
+  assert.equal(buildFeed('owner', withInProgress(['vanoorschot-dev/assistant#901'])).status.text, '1 agent working')
+})
+
+test('a card In progress while the Secretary is not working: idle, no card named', () => {
+  const f = buildFeed('owner', withInProgress(['vanoorschot-dev/link-pilot#901'], { agents: undefined }))
+  assert.equal(f.status.state, 'idle')
+  assert.equal(f.status.text, 'idle')
 })
 
 test('a public repo text that names a private repo is shown without it', () => {
@@ -296,14 +345,14 @@ test('right after a restart of the desk, no news instead of idle', () => {
   assert.equal(quiet.status.state, 'idle')
   for (const id of ['assistant', 'worker', 'reviewer', 'security-officer']) {
     assert.equal(agent(quiet, id).state, 'idle')
-    assert.equal(agent(quiet, id).status, 'No news since the desk restarted')
+    assert.equal(agent(quiet, id).status, 'No news')
   }
 })
 
 test('an empty session only: the Secretary is not working', () => {
   const f = buildFeed('owner', input({ agents: agentsAfter([{ session: 'remote-control', at: ago(45) }]) }))
   assert.equal(agent(f, 'assistant').state, 'idle')
-  assert.equal(agent(f, 'assistant').status, 'No news since the desk restarted')
+  assert.equal(agent(f, 'assistant').status, 'No news')
   assert.equal(f.status.state, 'idle')
   assert.equal(f.map.pillar.working, 0)
 })

@@ -110,8 +110,12 @@ How the desk reads them:
   until the next `doorbell_rang`.
 - A session or doorbell run without any event for 24 hours (a crash) is
   forgotten.
-- The state lives in memory: after a restart a role says "No news since the
-  desk restarted" until an event about it arrives.
+- The state lives in memory: after a restart a role says "No news" until an
+  event about it arrives.
+- The desk's status names the card the Secretary works on only while she
+  works and exactly one card is In progress on the board without the label
+  `needs-sebastiaan`; otherwise it names no card (see "Status" in
+  `agent-desk-feed.md`).
 
 ## Plan limits
 
