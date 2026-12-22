@@ -363,8 +363,8 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   }
 }
 
-// The owner feed's `usage`: tokens and sessions per day of the last 14 days,
-// and the plan limits.
+// The owner feed's `usage`: tokens per day of the last 14 days, the 14-day
+// session and token totals, and the plan limits.
 function usageBlock(usage, limits) {
   const days = (usage?.days ?? []).slice(-14)
   return {

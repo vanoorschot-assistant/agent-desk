@@ -609,7 +609,7 @@ test('the sessions count in the flow stays public: it shows activity, not usage'
   }
 })
 
-test('the owner feed has usage: tokens and sessions per day, and the limits', () => {
+test('the owner feed has usage: tokens per day, the 14-day totals and the limits', () => {
   const f = buildFeed('owner', input())
   assert.deepEqual(f.usage.days, [
     { date: '2026-12-15', tokens: 1000 },
