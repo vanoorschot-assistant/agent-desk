@@ -5,7 +5,7 @@
 // repo name. If one slipped through, the previous safe feed (or, right after
 // a start, the starting feed) is served rather than a leak.
 
-import { FROM_OTHERS } from './github.js'
+import { FROM_OTHERS, itemKey } from './github.js'
 import { isOk } from './healthchecks.js'
 import { paActiveUntil, paIsWorking, paLastActive } from './pa.js'
 import { AGENT_ROLE_COUNT, FLOW, SUBAGENT_ROLES } from './roles.js'
@@ -27,7 +27,7 @@ export function clock(iso, timeZone) {
   return new Date(iso).toLocaleTimeString('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
-const NO_NEWS = 'No news since the desk restarted'
+const NO_NEWS = 'No news'
 const STARTING = 'the desk is starting'
 const NO_STORY = { title: 'no finished task yet this week', url: null, messages: [] }
 const WAITING_SHOWN = 5
@@ -60,6 +60,22 @@ function paState(repos, now) {
   const lastCommitAt = repos.map((r) => r.paLastAt).filter(Boolean).sort().at(-1) ?? null
   const idleSince = [lastCommitAt, paActiveUntil(lastActiveAt, now)].filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null
   return { state: 'idle', since: idleSince }
+}
+
+// The card the Secretary is working on, as `{ repo, number }`: the only card
+// In progress on the board that doesn't wait for Sebastiaan's answer (no
+// waiting label). Only a card in a watched repo counts, as only there the
+// label is known. None, or more than one: null, and no card is named. An
+// open issue by the bot is not enough: it may wait for nobody's work.
+function currentCard(repos, board) {
+  const watched = new Map(repos.map((r) => [r.repo.fullName.toLowerCase(), r.repo]))
+  const labelled = new Set(repos.flatMap((r) => r.conversations.filter((c) => c.labelled).map((c) => itemKey(r.repo.fullName, c.number))))
+  // An item key is "owner/name#12", lower case (board.js).
+  const repoOf = (key) => key.slice(0, key.lastIndexOf('#'))
+  const cards = (board?.inProgress ?? []).filter((key) => watched.has(repoOf(key)) && !labelled.has(key))
+  if (cards.length !== 1) return null
+  const [key] = cards
+  return { repo: watched.get(repoOf(key)), number: Number(key.slice(key.lastIndexOf('#') + 1)) }
 }
 
 const ref = (item) => `${item.repo.name}#${item.number}`
@@ -228,8 +244,7 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   const builderLast = builders.map((b) => b.lastRunAt).filter(Boolean).sort().at(-1) ?? null
   const pa = paState(repos, now)
 
-  const allTasks = repos.flatMap((r) => r.openTasks.map((t) => ({ ...t, repo: r.repo })))
-  const assistantTask = allTasks.find((t) => t.by?.toLowerCase() === 'vanoorschot-assistant')
+  const card = assistantActive ? currentCard(repos, snapshot?.board) : null
 
   const subagentsWorking = SUBAGENT_ROLES.filter((r) => role(r.id).state === 'working').length
   const working = [assistantActive, builderRunning].filter(Boolean).length + subagentsWorking
@@ -238,10 +253,9 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
 
   let statusText = 'idle'
   if (working) {
-    statusText =
-      assistantTask && assistantActive
-        ? priv(`working on ${assistantTask.repo.name}#${assistantTask.number}`, 'working on 1 task', hidden(assistantTask.repo))
-        : `${working} agent${working === 1 ? '' : 's'} working`
+    statusText = card
+      ? priv(`working on ${ref(card)}`, 'working on 1 task', hidden(card.repo))
+      : `${working} agent${working === 1 ? '' : 's'} working`
   }
 
   // --- activity ------------------------------------------------------------
