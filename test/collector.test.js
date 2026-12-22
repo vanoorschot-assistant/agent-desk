@@ -111,6 +111,19 @@ test('a webhook refresh for a repo we do not watch reads nothing', async () => {
   assert.deepEqual(s.calls, [])
 })
 
+test('the next update by itself: the sooner of a role going stale and the PA going idle', async () => {
+  const events = createEventStore()
+  const c = createCollector({ config: testConfig(), gh: fakeGh({}), usage, events, log: silent })
+  await c.run(NOW)
+  assert.equal(c.nextUpdateAt(NOW), null)
+  const desk = repoResult({ fullName: 'vanoorschot-dev/agent-desk', private: false, paStatus: { numbers: [40], lastActiveAt: ago(5) } })
+  c.state.snapshot.repos.push(desk)
+  assert.equal(c.nextUpdateAt(NOW), NOW + 15 * 60_000)
+  // the doorbell rang 10 minutes ago: the Secretary goes stale in 10 minutes, sooner
+  events.apply({ kind: 'doorbell_rang', session: null, agentType: null, repo: null, at: ago(10), data: {} })
+  assert.equal(c.nextUpdateAt(NOW), NOW + 10 * 60_000)
+})
+
 // A log that keeps its lines.
 function logLines() {
   const lines = []

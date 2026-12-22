@@ -7,6 +7,7 @@
 
 import { FROM_OTHERS } from './github.js'
 import { isOk } from './healthchecks.js'
+import { paActiveUntil, paIsWorking, paLastActive } from './pa.js'
 import { AGENT_ROLE_COUNT, FLOW, SUBAGENT_ROLES } from './roles.js'
 import { countsAsWaiting, nextSteps } from './waiting.js'
 
@@ -48,6 +49,17 @@ function secretaryTile(assistant, { lastRunResult, queue }, now) {
   if (queue) return { state: 'idle', since: queue.since, status: queue.text }
   if (lastRunResult === 'failed' && assistant.state === 'idle') return { state: 'idle', since: assistant.since, status: 'Last run failed' }
   return { state: assistant.state, since: assistant.since, status: roleStatus(assistant, 'working', now) }
+}
+
+// The PA's state and since (src/pa.js): working until 20 minutes after its
+// last active time, then idle since the later of that end and its last
+// commit. Only times: never anything from the PA status issue's text.
+function paState(repos, now) {
+  const lastActiveAt = paLastActive(repos)
+  if (paIsWorking(lastActiveAt, now)) return { state: 'working', since: lastActiveAt }
+  const lastCommitAt = repos.map((r) => r.paLastAt).filter(Boolean).sort().at(-1) ?? null
+  const idleSince = [lastCommitAt, paActiveUntil(lastActiveAt, now)].filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null
+  return { state: 'idle', since: idleSince }
 }
 
 const ref = (item) => `${item.repo.name}#${item.number}`
@@ -214,7 +226,7 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   const builders = repos.map((r) => r.builder).filter(Boolean)
   const builderRunning = builders.some((b) => b.running)
   const builderLast = builders.map((b) => b.lastRunAt).filter(Boolean).sort().at(-1) ?? null
-  const paLast = repos.map((r) => r.paLastAt).filter(Boolean).sort().at(-1) ?? null
+  const pa = paState(repos, now)
 
   const allTasks = repos.flatMap((r) => r.openTasks.map((t) => ({ ...t, repo: r.repo })))
   const assistantTask = allTasks.find((t) => t.by?.toLowerCase() === 'vanoorschot-assistant')
@@ -273,7 +285,7 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   const map = {
     pillar: { roles: AGENT_ROLE_COUNT, sessions: usage?.sessions24h ?? 0, working },
     agents: [
-      { id: 'pa', name: 'PA', note: 'Claude app', side: 'left', state: 'idle', since: paLast, status: idleFor(paLast), star: true },
+      { id: 'pa', name: 'PA', note: 'Claude app', side: 'left', ...pa, status: pa.state === 'working' ? 'working' : idleFor(pa.since), star: true },
       ...subagentTiles('left'),
       { id: 'me', name: 'Sebastiaan', side: 'left', state: 'waiting', since: waitingSince, status: `${waitingFor.length} waiting` },
       { id: 'assistant', name: 'Assistant', note: 'agent VM', side: 'right', ...secretaryTile(assistant, { lastRunResult: agents.lastRunResult, queue }, now), star: true },

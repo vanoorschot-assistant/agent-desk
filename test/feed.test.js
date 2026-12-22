@@ -244,6 +244,50 @@ test('a quiet desk without any data still makes a valid feed', () => {
 
 const agent = (f, id) => f.map.agents.find((a) => a.id === id)
 
+// The desk's input with the PA status repo, whose "PA status" issue says
+// the PA was last active at `lastActiveAt` (readRepo's paStatus).
+function withPaStatus(lastActiveAt) {
+  const base = input()
+  const desk = repoResult({ fullName: 'vanoorschot-dev/agent-desk', private: false, paStatus: { numbers: [40], lastActiveAt } })
+  return { ...base, snapshot: { ...base.snapshot, repos: [...base.snapshot.repos, desk] } }
+}
+const paTile = (f) => agent(f, 'pa')
+
+test('the PA works until 20 minutes after its last active time, in both feeds', () => {
+  for (const viewer of ['public', 'owner']) {
+    const f = buildFeed(viewer, withPaStatus(ago(5)))
+    assert.deepEqual(paTile(f), { id: 'pa', name: 'PA', note: 'Claude app', side: 'left', state: 'working', since: ago(5), status: 'working', star: true })
+  }
+  assert.equal(paTile(buildFeed('public', withPaStatus(ago(19.9)))).state, 'working')
+})
+
+test('20 minutes after its last active time the PA is idle since then, never stale', () => {
+  for (const viewer of ['public', 'owner']) {
+    const f = buildFeed(viewer, withPaStatus(ago(30)))
+    // idle since the end of the 20 minutes; its last commit (20 min ago) is older
+    assert.deepEqual(paTile(f), { id: 'pa', name: 'PA', note: 'Claude app', side: 'left', state: 'idle', since: ago(10), status: 'idle 10 min', star: true })
+  }
+  assert.equal(paTile(buildFeed('public', withPaStatus(ago(20)))).state, 'idle')
+})
+
+test('the PA is idle for a time ahead of the clock, or without a time', () => {
+  const ahead = buildFeed('public', withPaStatus(ago(-5)))
+  // as without the issue: idle since its last commit
+  assert.deepEqual([paTile(ahead).state, paTile(ahead).since, paTile(ahead).status], ['idle', ago(20), 'idle 20 min'])
+  assert.deepEqual(paTile(buildFeed('public', withPaStatus(null))), paTile(buildFeed('public', input())))
+  assert.equal(paTile(buildFeed('public', input())).state, 'idle')
+})
+
+test('the public feed shows only the PA state, nothing of its status issue', () => {
+  const working = buildFeed('public', withPaStatus(ago(5)))
+  const idle = buildFeed('public', withPaStatus(ago(30)))
+  for (const f of [working, idle]) {
+    const text = JSON.stringify(f)
+    assert.doesNotMatch(text, /PA status|PA last active|agent-desk#40/)
+    assert.doesNotThrow(() => assertNoPrivateNames(f, withPaStatus(ago(5)).snapshot))
+  }
+})
+
 test('right after a restart of the desk, no news instead of idle', () => {
   // The exporter says active, but no event says so: nothing is known yet.
   const quiet = buildFeed('owner', input({ agents: undefined, usage: usageReport({ assistant: { active: true, lastActivityAt: ago(30) } }) }))

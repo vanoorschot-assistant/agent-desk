@@ -5,13 +5,13 @@ import { createServer, get } from 'node:http'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createHandler } from '../src/server.js'
+import { createHandler, createUpdateTimer } from '../src/server.js'
 import { createCollector } from '../src/collector.js'
 import { createUsageStore } from '../src/usage.js'
 import { createEventStore } from '../src/events.js'
 import { createFeedStream } from '../src/stream.js'
 import { loadConfig } from '../src/config.js'
-import { repoResult, testConfig } from './helpers.js'
+import { NOW, ago, repoResult, testConfig } from './helpers.js'
 
 const silent = { warn() {}, error() {}, log() {} }
 // Made fresh for each run, so no secret-looking value lives in the repo.
@@ -185,6 +185,37 @@ test('default branches and the repos with the review gate: defaults, others, a b
   assert.deepEqual(loadConfig({ GATE_REPOS: '' }).gateRepos, [])
   assert.throws(() => loadConfig({ DEFAULT_BRANCHES: 'example-org/a' }), /DEFAULT_BRANCHES example-org\/a is not owner\/name:branch/)
   assert.throws(() => loadConfig({ DEFAULT_BRANCHES: 'example-org/a:' }), /is not owner\/name:branch/)
+})
+
+test('the PA status repo defaults to agent-desk', () => {
+  assert.equal(loadConfig({}).paStatusRepo, 'vanoorschot-dev/agent-desk')
+  assert.equal(loadConfig({ PA_STATUS_REPO: 'example-org/desk' }).paStatusRepo, 'example-org/desk')
+})
+
+test('the update timer turns the PA idle 20 minutes after its last active time, without any event', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: NOW })
+  const pushed = []
+  let updates = null
+  const onFeeds = (feeds) => {
+    pushed.push(feeds.public)
+    updates.schedule()
+  }
+  const collector = createCollector({ config: testConfig(), gh: { get: async () => { throw new Error('offline') } }, usage: { get: () => null }, events: createEventStore(), onFeeds, log: silent })
+  updates = createUpdateTimer(collector)
+  t.after(updates.stop)
+  const desk = repoResult({ fullName: 'vanoorschot-dev/agent-desk', private: false, paStatus: { numbers: [40], lastActiveAt: ago(5) } })
+  collector.state.snapshot = { repos: [desk], known: [] }
+  collector.rebuild()
+  const paState = () => pushed.at(-1).map.agents.find((a) => a.id === 'pa').state
+  assert.equal(paState(), 'working')
+  // the 20 minutes end 15 minutes from now; the timer waits one second more
+  t.mock.timers.tick(15 * 60_000)
+  assert.equal(pushed.length, 1)
+  t.mock.timers.tick(1000)
+  assert.equal(pushed.length, 2)
+  assert.equal(paState(), 'idle')
+  // nothing changes by itself any more
+  assert.equal(collector.nextUpdateAt(), null)
 })
 
 test('the time zone for clock times defaults to Amsterdam; an unknown one stops the start', () => {

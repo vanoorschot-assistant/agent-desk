@@ -136,6 +136,22 @@ export function createHandler({ config, collector, usage, events, stream, verify
   }
 }
 
+// A working role turns stale without any event, a stale role's minutes go
+// up, and the PA's tile turns idle 20 minutes after its last active time, so
+// rebuild (and push) the feed at that moment instead of waiting for the next
+// poll. `schedule` replaces the timer with one for the next such moment.
+export function createUpdateTimer(collector) {
+  let timer = null
+  return {
+    schedule() {
+      clearTimeout(timer)
+      const updateAt = collector.nextUpdateAt()
+      if (updateAt !== null) timer = setTimeout(() => collector.rebuild(), Math.max(0, updateAt - Date.now()) + 1000)
+    },
+    stop: () => clearTimeout(timer)
+  }
+}
+
 export async function start(config = loadConfig()) {
   const usage = createUsageStore(config.dataDir)
   await usage.load()
@@ -143,17 +159,12 @@ export async function start(config = loadConfig()) {
   const stream = createFeedStream()
   const gh = createGitHub(config)
 
-  // A working role turns stale without any event, and a stale role's minutes
-  // go up, so rebuild (and push) the feed at that moment instead of waiting
-  // for the next poll.
-  let updateTimer = null
   const onFeeds = (feeds) => {
     stream.broadcast(feeds)
-    clearTimeout(updateTimer)
-    const updateAt = events.nextUpdateAt()
-    if (updateAt !== null) updateTimer = setTimeout(() => collector.rebuild(), Math.max(0, updateAt - Date.now()) + 1000)
+    updates.schedule()
   }
   const collector = createCollector({ config, gh, usage, events, onFeeds })
+  const updates = createUpdateTimer(collector)
   const verifyAccessJwt = createAccessVerifier(config.access)
 
   await collector.run()
@@ -164,7 +175,7 @@ export async function start(config = loadConfig()) {
 
   const stop = () => {
     clearInterval(timer)
-    clearTimeout(updateTimer)
+    updates.stop()
     // Open streams would keep the server from closing.
     stream.closeAll()
     server.close(() => process.exit(0))
