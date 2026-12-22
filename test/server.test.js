@@ -350,7 +350,11 @@ async function setupWebhook(t, options) {
   const ctx = await setup(options)
   t.after(ctx.close)
   ctx.refreshed = []
-  ctx.collector.refreshRepo = async (name) => ctx.refreshed.push(name)
+  ctx.withSteps = []
+  ctx.collector.refreshRepo = async (name, now, options) => {
+    ctx.refreshed.push(name)
+    ctx.withSteps.push(options?.withSteps)
+  }
   return ctx
 }
 
@@ -377,6 +381,15 @@ test('a signed delivery refreshes only that repo', async (t) => {
     assert.equal((await postWebhook(base, issueDelivery, { 'X-GitHub-Event': name, 'X-Hub-Signature-256': signature(issueDelivery) })).status, 202)
   }
   assert.deepEqual(refreshed, ['SebastiaanvanOorschot/HobbyHub'])
+})
+
+test('only a pull request delivery also reads the repos whose current step is in it', async (t) => {
+  const { base, refreshed, withSteps } = await setupWebhook(t)
+  for (const name of ['pull_request', 'issues', 'issue_comment', 'pull_request_review', 'workflow_run']) {
+    assert.equal((await postWebhook(base, issueDelivery, { 'X-GitHub-Event': name, 'X-Hub-Signature-256': signature(issueDelivery) })).status, 202)
+  }
+  assert.equal(refreshed.length, 5)
+  assert.deepEqual(withSteps, [true, false, false, false, false])
 })
 
 test('without a webhook secret in the settings every delivery is refused', async (t) => {

@@ -9,6 +9,10 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 // The events that change what the desk shows; anything else is ignored.
 export const REFRESH_EVENTS = new Set(['issues', 'issue_comment', 'pull_request', 'pull_request_review', 'workflow_run'])
 
+// The event that can move a hand-off's step in another repo on: a pull
+// request opened (a compare step) or merged (a pull request step).
+export const movesSteps = (eventName) => eventName === 'pull_request'
+
 export function isSignedBy(secret, body, signatureHeader) {
   if (!secret || typeof signatureHeader !== 'string' || !signatureHeader.startsWith('sha256=')) return false
   const expected = Buffer.from(createHmac('sha256', secret).update(body).digest('hex'))
