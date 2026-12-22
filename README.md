@@ -50,6 +50,12 @@ by me is me, and `github-actions[bot]` is the builder. The fork and the PA's
 email count only for a pull request the bot or I opened: anyone can open one
 from the bot's public fork, or write commits with that email.
 
+The PA's tile shows only that the PA is working, never on what. The PA
+keeps one open issue of mine in this repo, titled exactly `PA status`, whose
+body has the line `PA last active: 2026-12-22T13:09:10Z` (UTC, to the
+second, with the `Z`). The tile is working until 20 minutes after that time,
+then idle; the rules are in `docs/agent-desk-feed.md` under "The PA".
+
 ## Settings
 
 Environment variables; on VM 102 they live in `/etc/webserver/agent-desk.env`
@@ -62,6 +68,7 @@ See `src/config.js` for every setting and its default.
 | `POLL_SECONDS` | How often GitHub and Healthchecks are read anyway; default `600` (10 minutes). |
 | `TIME_ZONE` | The time zone of clock times in the feed's texts, such as "your comment on HobbyHub#5 (01:07)"; default `Europe/Amsterdam`. An unknown zone stops the service at start with a clear message. |
 | `GATE_REPOS` | The repos, as `owner/name,…`, where the `review-gate` workflow runs; default `vanoorschot-dev/assistant`. Only there does a green `review-gate` status, set by `github-actions[bot]`, give a Merge row. Add a repo here only once its gate runs. |
+| `PA_STATUS_REPO` | The repo, as `owner/name`, with the `PA status` issue the PA's tile is read from; default `vanoorschot-dev/agent-desk`. It must be one of the watched repos (`REPOS`); otherwise the PA is always idle. |
 | `DEFAULT_BRANCHES` | The branch each watched repo merges into where it isn't `master`, as `owner/name:branch,…`; default `vanoorschot-dev/webserver:main`. A runbook link counts only on that branch. A pair without `:branch` stops the service at start. |
 
 ### Setting up the GitHub webhook (Sebastiaan, once)

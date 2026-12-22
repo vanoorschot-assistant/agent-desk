@@ -75,6 +75,9 @@ export function loadConfig(env = process.env) {
     // The repos where the review-gate workflow runs. Only there does a green
     // `review-gate` status make a Merge row.
     gateRepos: list(env.GATE_REPOS ?? 'vanoorschot-dev/assistant'),
+    // The watched repo whose "PA status" issue says when the PA was last
+    // active (src/pa.js).
+    paStatusRepo: env.PA_STATUS_REPO ?? 'vanoorschot-dev/agent-desk',
     // The board whose Backlog tells him which card to drag to Ready next.
     // Reading it needs the organization permission Projects: Read.
     board: board(env.BOARD ?? 'vanoorschot-dev/1'),

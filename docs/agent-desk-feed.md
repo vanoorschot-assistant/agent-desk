@@ -88,7 +88,7 @@ redacted or absent in the public feed.
 | `assistant` (the Secretary) | the agent events: working during a doorbell run (`doorbell_rang` until `doorbell_done`), and in any session while a subagent works. A session that only started is not work. |
 | `worker`, `reviewer`, `security-officer` | the agent events: working from their `subagent_start` until their `subagent_stop` or the end of the session. The subagent roles come from one list in this service (`src/roles.js`). |
 | `builder` | GitHub Actions runs of the private repos |
-| `pa` | always `idle`; `status` says when the PA last committed |
+| `pa` | the `PA status` issue (see "The PA" below): `working` until 20 minutes after the PA's last active time, then `idle`; never `stale` |
 | `me` | always `waiting`; `status` says how many items wait |
 
 `state` is one of:
@@ -117,6 +117,41 @@ it up, the Secretary is `idle` and `status` says it is queued (see below).
 sign of life; for the queued Secretary: Sebastiaan's answer, owner only), or
 `null` while unknown, e.g. right after a restart, and for the queued
 Secretary in the public feed.
+
+### The PA
+
+The Claude app sends no events, so the PA says when it was last active in
+the body of one issue: open, in the PA status repo (setting
+`PA_STATUS_REPO`, default `vanoorschot-dev/agent-desk`, which must be one of
+the watched `REPOS`), titled exactly `PA status` and opened by Sebastiaan.
+The body has one line, exactly:
+
+```
+PA last active: 2026-12-22T13:09:10Z
+```
+
+The time is UTC, to the second, with the `Z` (no fractions, no offset). The
+line may have spaces around it; anything else on the line, a second
+`PA last active:` line, or a date that doesn't exist makes it unreadable.
+
+- `working` from that time until 20 minutes after it. `since` is that time,
+  `status` is `working`.
+- `idle` otherwise. `since` is the later of when those 20 minutes ended and
+  the PA's last commit (by its author email), `status` is `idle 12 min`, or
+  `idle` while neither is known.
+- A time in the future, by the desk's clock, is `idle` until the clock
+  reaches it; from then on it counts as above.
+- `idle` too when the line is missing or unreadable, when there is no such
+  issue, or when two or more of Sebastiaan's open issues have that title.
+  An issue with that title by anyone else doesn't count. Only the body
+  counts, never a comment: anyone can comment on a public repo.
+- The PA's tile goes idle by itself: the feed is pushed again when the 20
+  minutes end (and when the clock reaches a time in the future), without
+  waiting for a poll. An edit of the body reaches the desk through the
+  webhook's `issues` event, or at the next poll.
+- The feed shows only the state and these times, in both feeds: nothing of
+  the issue's text. The issue itself is never a task tile, a next-step row,
+  a `held` line or an `activity` line.
 
 ### Your next step
 

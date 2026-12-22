@@ -7,6 +7,7 @@ import { readBoard } from './board.js'
 import { readRepo, readThread } from './github.js'
 import { readHealth } from './healthchecks.js'
 import { assertNoPrivateNames, buildFeed, knownRepos, namesPrivateRepo, startingFeed } from './feed.js'
+import { paLastActive, paNextChangeAt } from './pa.js'
 
 // How many of the newest merged pull requests are tried as the story.
 const STORY_TRIES = 5
@@ -155,5 +156,13 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
     onFeeds(state.feeds)
   }
 
-  return { state, run, rebuild, refreshRepo }
+  // When the feeds change by themselves, without an event or a poll: a
+  // role's state from the agent events, or the PA's tile. Null when nothing
+  // will.
+  function nextUpdateAt(now = Date.now()) {
+    const times = [events.nextUpdateAt(now), paNextChangeAt(paLastActive(state.snapshot?.repos ?? []), now)].filter((t) => t !== null)
+    return times.length ? Math.min(...times) : null
+  }
+
+  return { state, run, rebuild, refreshRepo, nextUpdateAt }
 }

@@ -18,6 +18,7 @@ export function testConfig(over = {}) {
     defaultBranches: { 'vanoorschot-dev/webserver': 'main' },
     // the gate's tests use link-pilot
     gateRepos: ['vanoorschot-dev/link-pilot'],
+    paStatusRepo: 'vanoorschot-dev/agent-desk',
     board: null,
     healthchecksKey: '',
     healthchecksUrl: 'https://hc.test',

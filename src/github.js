@@ -3,6 +3,8 @@
 // count against the hourly limit.
 // Docs: https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api
 
+import { readPaStatus } from './pa.js'
+
 const API = 'https://api.github.com'
 const DAY = 24 * 60 * 60 * 1000
 
@@ -645,9 +647,10 @@ async function readInstalls(gh, base, owner, repo, config, now) {
 // request with the label, and every open pull request of the bot or
 // Sebastiaan (it may close a labelled issue, here or in another repo).
 // Someone else's pull request without the label is never shown, so its
-// conversation is not read.
-async function readConversations(gh, base, owner, repo, openPulls, config, now) {
-  const labelled = await gh.get(`${base}/issues?state=open&labels=${encodeURIComponent(config.waitingLabel)}&per_page=100`, owner)
+// conversation is not read. The issues in `skip` (the PA status) are left out.
+async function readConversations(gh, base, owner, repo, openPulls, config, now, skip) {
+  const all = await gh.get(`${base}/issues?state=open&labels=${encodeURIComponent(config.waitingLabel)}&per_page=100`, owner)
+  const labelled = all.filter((i) => !skip.has(i.number))
   const pullByNumber = new Map(openPulls.map((pr) => [pr.number, pr]))
   const labelledItem = (i) =>
     i.pull_request
@@ -663,6 +666,14 @@ async function readConversations(gh, base, owner, repo, openPulls, config, now) 
   return Promise.all(items.map((item) => readConversation(gh, base, owner, item, repo, config, now)))
 }
 
+// readPaStatus of Sebastiaan's open issues, only in the PA status repo
+// (setting PA_STATUS_REPO); null in any other repo.
+async function readPaStatusIssues(gh, base, owner, fullName, config) {
+  if (fullName.toLowerCase() !== config.paStatusRepo.toLowerCase()) return null
+  const open = await gh.getAll(`${base}/issues?state=open&creator=${encodeURIComponent(config.ownerLogin)}&per_page=100`, owner)
+  return readPaStatus(open, config)
+}
+
 // Everything about one repo the feed needs.
 export async function readRepo(gh, fullName, config, now = Date.now()) {
   const [owner, name] = fullName.split('/')
@@ -672,12 +683,15 @@ export async function readRepo(gh, fullName, config, now = Date.now()) {
   const info = await gh.get(base, owner)
   const repo = { fullName, owner, name, private: Boolean(info.private) }
 
-  const [events, pulls, issues, commits] = await Promise.all([
+  const [events, pulls, issues, commits, paStatus] = await Promise.all([
     gh.get(`${base}/events?per_page=50`, owner),
     gh.get(`${base}/pulls?state=all&sort=updated&direction=desc&per_page=30`, owner),
     gh.get(`${base}/issues?state=all&since=${encodeURIComponent(since)}&per_page=50`, owner),
-    gh.get(`${base}/commits?since=${encodeURIComponent(new Date(now - DAY).toISOString())}&per_page=50`, owner)
+    gh.get(`${base}/commits?since=${encodeURIComponent(new Date(now - DAY).toISOString())}&per_page=50`, owner),
+    readPaStatusIssues(gh, base, owner, fullName, config)
   ])
+  // The PA status issues are the PA's tile, never a task, a row or a line.
+  const paIssues = new Set(paStatus?.numbers ?? [])
   const runs = repo.private ? await gh.get(`${base}/actions/runs?per_page=5`, owner) : { workflow_runs: [] }
 
   // Commits written by the PA (the Claude app pushes as Sebastiaan, but with
@@ -703,9 +717,12 @@ export async function readRepo(gh, fullName, config, now = Date.now()) {
     prs.set(pr.number, entry)
   }
 
-  const realIssues = issues.filter((i) => !i.pull_request)
+  const realIssues = issues.filter((i) => !i.pull_request && !paIssues.has(i.number))
   const issueTitles = new Map(realIssues.map((i) => [i.number, i.title]))
-  const activity = events.map((ev) => describeEvent(ev, repo, config, paShas, prs, issueTitles)).filter(Boolean)
+  const activity = events
+    .filter((ev) => !paIssues.has(ev.payload?.issue?.number))
+    .map((ev) => describeEvent(ev, repo, config, paShas, prs, issueTitles))
+    .filter(Boolean)
 
   const openPulls = pulls.filter((pr) => pr.state === 'open')
 
@@ -717,7 +734,7 @@ export async function readRepo(gh, fullName, config, now = Date.now()) {
     ...realIssues.filter((i) => i.state === 'open').map((i) => task('issue', i, i.user?.login))
   ].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
   const [conversations, installs] = await Promise.all([
-    readConversations(gh, base, owner, repo, openPulls, config, now),
+    readConversations(gh, base, owner, repo, openPulls, config, now, paIssues),
     readInstalls(gh, base, owner, repo, config, now)
   ])
 
@@ -737,6 +754,7 @@ export async function readRepo(gh, fullName, config, now = Date.now()) {
     recentMerged: mergedPrs.sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at)),
     paLastAt: paCommits[0]?.commit?.author?.date ?? null,
     paShas,
+    paStatus,
     prs,
     builder: repo.private
       ? { running: runs.workflow_runs?.some((r) => r.status === 'in_progress' || r.status === 'queued') ?? false, lastRunAt: latestRun?.updated_at ?? null }
